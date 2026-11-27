@@ -18,6 +18,7 @@ limitations under the License.
 package operator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -238,13 +239,14 @@ func (impl LifecycleImplementation) reconcileJob(
 	resources := impl.calculateSidecarResources(ctx, recoveryArchive)
 	securityContext := impl.calculateSidecarSecurityContext(ctx, recoveryArchive)
 
-	return reconcileJob(ctx, cluster, request, env, resources, securityContext)
+	return reconcileJob(ctx, cluster, request, pluginConfiguration, env, resources, securityContext)
 }
 
 func reconcileJob(
 	ctx context.Context,
 	cluster *cnpgv1.Cluster,
 	request *lifecycle.OperatorLifecycleRequest,
+	pluginConfiguration *config.PluginConfiguration,
 	env []corev1.EnvVar,
 	resources *corev1.ResourceRequirements,
 	securityContext *corev1.SecurityContext,
@@ -280,6 +282,7 @@ func reconcileJob(
 		cluster,
 		&mutatedJob.Spec.Template.Spec,
 		jobRoleFullRecovery,
+		pluginConfiguration.SidecarImage,
 		corev1.Container{
 			Args: []string{"restore"},
 		},
@@ -381,6 +384,7 @@ func reconcilePod(
 			cluster,
 			&mutatedPod.Spec,
 			"postgres",
+			pluginConfiguration.SidecarImage,
 			corev1.Container{
 				Args: []string{"instance"},
 			},
@@ -407,6 +411,7 @@ func reconcilePodSpec(
 	cluster *cnpgv1.Cluster,
 	spec *corev1.PodSpec,
 	mainContainerName string,
+	sidecarImage string,
 	sidecarConfig corev1.Container,
 	additionalEnvs []corev1.EnvVar,
 	resources *corev1.ResourceRequirements,
@@ -444,7 +449,7 @@ func reconcilePodSpec(
 
 	// fixed values
 	sidecarConfig.Name = "plugin-pgbackrest"
-	sidecarConfig.Image = viper.GetString("sidecar-image")
+	sidecarConfig.Image = cmp.Or(sidecarImage, viper.GetString("sidecar-image"))
 	sidecarConfig.ImagePullPolicy = cluster.Spec.ImagePullPolicy
 	sidecarConfig.StartupProbe = baseProbe.DeepCopy()
 

@@ -264,6 +264,27 @@ This configuration enables both WAL archiving and data directory backups.
 > Archiving will only start working after at least one backup is created. That's due to
 > the stanza creation process which currently is only executed on backups.
 
+#### Overriding the sidecar image per cluster
+
+By default every instance pod runs the sidecar image configured for the whole plugin
+operator. The optional `sidecarImage` parameter overrides it for a single cluster, which
+makes it possible to try a new sidecar image on one cluster before rolling it out to
+all of them. It is read from the plugin entry in `.spec.plugins` (even when that entry is
+disabled), then from the recovery source and the replica source in `.spec.externalClusters`,
+and applies to both instance pods and the full recovery job.
+
+```yaml
+  plugins:
+  - name: pgbackrest.cnpg.opera.com
+    parameters:
+      pgbackrestObjectName: minio-store
+      sidecarImage: ghcr.io/example/plugin-pgbackrest-sidecar:custom
+```
+
+> [!WARNING]
+> This parameter is meant for debugging and testing. Running a sidecar whose version
+> differs from the operator's is not recommended.
+
 ### Performing a Base Backup
 
 Once WAL archiving is enabled, the cluster is ready for backups. To create a

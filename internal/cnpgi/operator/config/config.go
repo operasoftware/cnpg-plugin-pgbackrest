@@ -18,6 +18,7 @@ limitations under the License.
 package config
 
 import (
+	"cmp"
 	"strings"
 
 	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
@@ -67,6 +68,9 @@ type PluginConfiguration struct {
 
 	PgbackrestObjectName string
 	Stanza               string
+
+	// SidecarImage overrides the operator-wide sidecar image when not empty
+	SidecarImage string
 
 	RecoveryPgbackrestObjectName string
 	RecoveryStanza               string
@@ -181,8 +185,17 @@ func NewFromCluster(cluster *cnpgv1.Cluster) *PluginConfiguration {
 		}
 	}
 
+	// Parameters of a disabled plugin entry are still read: replica and PITR clusters
+	// disable it and attach the plugin through externalClusters instead.
+	sidecarImage := cmp.Or(
+		helper.Parameters["sidecarImage"],
+		getRecoveryParameters(cluster)["sidecarImage"],
+		getReplicaSourceParameters(cluster)["sidecarImage"],
+	)
+
 	result := &PluginConfiguration{
-		Cluster: cluster,
+		Cluster:      cluster,
+		SidecarImage: sidecarImage,
 		// used for the backup/archive
 		PgbackrestObjectName: helper.Parameters["pgbackrestObjectName"],
 		Stanza:               stanza,
