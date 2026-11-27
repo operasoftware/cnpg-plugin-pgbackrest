@@ -56,6 +56,17 @@
         '# renovate: datasource=(?<datasource>[a-z-.]+?) depName=(?<depName>[^\\s]+?)(?: (?:lookupName|packageName)=(?<packageName>[^\\s]+?))?(?: versioning=(?<versioning>[^\\s]+?))?(?: extractVersion=(?<extractVersion>[^\\s]+?))?\\s+[A-Za-z0-9_]+?_VERSION\\s*\\?=\\s*(?<currentValue>[^\\s]+)',
       ],
     },
+    {
+      // pgBackRest is installed from the PGDG apt repository (trixie, amd64 index).
+      customType: 'regex',
+      managerFilePatterns: [
+        '/(^|/)Dockerfile\\.sidecar$/',
+      ],
+      matchStrings: [
+        '# renovate: datasource=(?<datasource>[a-z-.]+?) depName=(?<depName>[^\\s]+?)(?: versioning=(?<versioning>[^\\s]+?))?\\s+ARG\\s+[A-Za-z0-9_]+?_VERSION=(?<currentValue>[^\\s]+)',
+      ],
+      registryUrlTemplate: 'https://apt.postgresql.org/pub/repos/apt?suite=trixie-pgdg&components=main&binaryArch=amd64',
+    },
   ],
   'pip-compile': {
     managerFilePatterns: [
@@ -169,6 +180,19 @@
       ],
       matchCurrentVersion: '!/^0/',
       minimumReleaseAge: '3 days',
+    },
+    {
+      // A pgBackRest upgrade changes the tool that writes and restores the backups: review it
+      // by hand. packageRules are applied after the minor/patch blocks of :automergeMinor.
+      // The deb datasource has no release timestamps, so a minimumReleaseAge would hold the update.
+      matchDatasources: [
+        'deb',
+      ],
+      matchDepNames: [
+        'pgbackrest',
+      ],
+      automerge: false,
+      minimumReleaseAge: null,
     },
   ],
 }

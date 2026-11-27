@@ -36,10 +36,12 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o manager cmd/manager/main.go
 
 FROM debian:13-slim AS pgbackrestinstaller
+# renovate: datasource=deb depName=pgbackrest versioning=deb
+ARG PGBACKREST_VERSION=2.60.1-1.pgdg13+1
 RUN apt-get update && \
     apt-get install -y postgresql-common && \
     /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && \
-    apt-get install -y pgbackrest tini
+    apt-get install -y "pgbackrest=${PGBACKREST_VERSION}" tini
 
 # Joint process
 # Now we put everything that was build from the origin into our
