@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
+	"github.com/spf13/viper"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrs "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -112,9 +113,9 @@ func (r *ArchiveReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	return ctrl.Result{}, errors.Join(errs...)
 }
 
-// sidecarConfigurationHash hashes the sidecar configuration of all the Archives a Cluster refers
-// to: env is collected from all of them, and a per-cluster value lets the annotation converge
-// when several Archives are reconciled.
+// sidecarConfigurationHash hashes the sidecar image and the sidecar configuration of all the
+// Archives a Cluster refers to: env is collected from all of them, and a per-cluster value lets
+// the annotation converge when several Archives are reconciled.
 func (r *ArchiveReconciler) sidecarConfigurationHash(
 	ctx context.Context,
 	archives []types.NamespacedName,
@@ -123,6 +124,9 @@ func (r *ArchiveReconciler) sidecarConfigurationHash(
 	slices.SortFunc(keys, func(a, b types.NamespacedName) int { return strings.Compare(a.Name, b.Name) })
 
 	sum := sha256.New()
+	// The image comes from the operator configuration: the create events replayed on startup
+	// re-annotate the Clusters when the operator is redeployed with a new sidecar image.
+	sum.Write([]byte(viper.GetString("sidecar-image") + "\x00"))
 	for _, key := range keys {
 		var archive pgbackrestv1.Archive
 		if err := r.Get(ctx, key, &archive); err != nil {

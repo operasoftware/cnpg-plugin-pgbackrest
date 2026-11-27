@@ -19,6 +19,7 @@ package controller
 
 import (
 	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
+	"github.com/spf13/viper"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -93,15 +94,15 @@ var _ = Describe("ArchiveReconciler", func() {
 		k8sClient = fake.NewClientBuilder().WithScheme(scheme).
 			WithIndex(&cnpgv1.Cluster{}, clusterArchivesIndex, indexClusterArchives).
 			WithObjects(
-			newArchive("default", "archive", "1Gi"),
-			newArchive("default", "recovery", "1Gi"),
-			newArchive("other-ns", "archive", "1Gi"),
-			newClusterUsingArchive("default", "using", "archive"),
-			newClusterUsingArchive("default", "other", "other-archive"),
-			newClusterUsingArchive("other-ns", "using", "archive"),
-			withRecoveryArchive(newClusterUsingArchive("default", "restored", "archive"), "recovery"),
-			disabled,
-		).Build()
+				newArchive("default", "archive", "1Gi"),
+				newArchive("default", "recovery", "1Gi"),
+				newArchive("other-ns", "archive", "1Gi"),
+				newClusterUsingArchive("default", "using", "archive"),
+				newClusterUsingArchive("default", "other", "other-archive"),
+				newClusterUsingArchive("other-ns", "using", "archive"),
+				withRecoveryArchive(newClusterUsingArchive("default", "restored", "archive"), "recovery"),
+				disabled,
+			).Build()
 		reconciler = &ArchiveReconciler{Client: k8sClient, Scheme: scheme}
 	})
 
@@ -143,6 +144,49 @@ var _ = Describe("ArchiveReconciler", func() {
 		reconcileArchive(ctx, "archive")
 		Expect(getCluster(ctx, "default", "using").Annotations[SidecarConfigurationHashAnnotation]).
 			NotTo(Equal(first.Annotations[SidecarConfigurationHashAnnotation]))
+	})
+
+	Context("with an operator-wide sidecar image", func() {
+		setSidecarImage := func(image string) {
+			previous := viper.GetString("sidecar-image")
+			DeferCleanup(func() { viper.Set("sidecar-image", previous) })
+			viper.Set("sidecar-image", image)
+		}
+
+		archives := []types.NamespacedName{{Name: "archive", Namespace: "default"}}
+
+		It("changes the hash when only the sidecar image changes", func(ctx SpecContext) {
+			setSidecarImage("sidecar:1")
+			before, err := reconciler.sidecarConfigurationHash(ctx, archives)
+			Expect(err).NotTo(HaveOccurred())
+
+			setSidecarImage("sidecar:2")
+			after, err := reconciler.sidecarConfigurationHash(ctx, archives)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(after).NotTo(Equal(before))
+		})
+
+		It("keeps the hash when the sidecar image and configuration are unchanged", func(ctx SpecContext) {
+			setSidecarImage("sidecar:1")
+			first, err := reconciler.sidecarConfigurationHash(ctx, archives)
+			Expect(err).NotTo(HaveOccurred())
+			second, err := reconciler.sidecarConfigurationHash(ctx, archives)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(second).To(Equal(first))
+		})
+
+		It("re-annotates a cluster with an unchanged archive when the plugin restarts with a new image",
+			func(ctx SpecContext) {
+				setSidecarImage("sidecar:1")
+				reconcileArchive(ctx, "archive")
+				before := getCluster(ctx, "default", "using").Annotations[SidecarConfigurationHashAnnotation]
+
+				// On startup every Archive produces a create event, reconciling it unchanged.
+				setSidecarImage("sidecar:2")
+				reconcileArchive(ctx, "archive")
+				Expect(getCluster(ctx, "default", "using").Annotations[SidecarConfigurationHashAnnotation]).
+					NotTo(Equal(before))
+			})
 	})
 
 	It("converges on one value for a cluster referring to several archives", func(ctx SpecContext) {

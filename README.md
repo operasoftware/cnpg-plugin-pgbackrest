@@ -222,7 +222,8 @@ sidecar configuration of the referred `Archive` objects in the
 `pgbackrest.cnpg.opera.com/sidecar-configuration-hash` annotation of every `Cluster`. When the
 hash changes, CloudNativePG reconciles the cluster, detects the outdated sidecar and rolls out the
 instance pods according to `primaryUpdateStrategy`. With `supervised`, the primary keeps the old
-sidecar until a switchover.
+sidecar until a switchover. The hash also covers the sidecar image of the plugin (`SIDECAR_IMAGE`),
+so deploying the plugin with a new sidecar image rolls out the instance pods as well.
 
 > [!NOTE]
 > The annotation is set on all the clusters using the plugin when it starts. Clusters whose
