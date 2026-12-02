@@ -197,6 +197,58 @@ var _ = Describe("ArchiveReconciler", func() {
 		reconcileArchive(ctx, "recovery")
 		Expect(getCluster(ctx, "default", "restored").ResourceVersion).To(Equal(afterArchive.ResourceVersion))
 	})
+
+	Context("with a disabled plugin entry", func() {
+		// CloudNativePG still loads the plugin for an enabled externalClusters entry, and the
+		// lifecycle hook then injects the sidecar configured by the archive of the disabled entry.
+		newLoadedThroughExternalCluster := func(name string) *cnpgv1.Cluster {
+			cluster := newClusterUsingArchive("default", name, "archive")
+			cluster.Spec.Plugins[0].Enabled = ptr.To(false)
+			cluster.Spec.ExternalClusters = []cnpgv1.ExternalCluster{{
+				Name: "elsewhere",
+				PluginConfiguration: &cnpgv1.PluginConfiguration{
+					Name:       metadata.PluginName,
+					Parameters: map[string]string{"pgbackrestObjectName": "recovery"},
+				},
+			}}
+			return cluster
+		}
+
+		It("indexes the archive when an external cluster that is not a source loads the plugin", func() {
+			Expect(indexClusterArchives(newLoadedThroughExternalCluster("external"))).
+				To(Equal([]string{"archive"}))
+		})
+
+		It("indexes nothing when nothing loads the plugin", func() {
+			cluster := newLoadedThroughExternalCluster("external")
+			cluster.Spec.ExternalClusters[0].PluginConfiguration.Enabled = ptr.To(false)
+			Expect(indexClusterArchives(cluster)).To(BeEmpty())
+
+			cluster.Spec.ExternalClusters = nil
+			Expect(indexClusterArchives(cluster)).To(BeEmpty())
+		})
+
+		It("re-annotates the cluster when the sidecar configuration of the archive changes",
+			func(ctx SpecContext) {
+				Expect(k8sClient.Create(ctx, newLoadedThroughExternalCluster("external"))).To(Succeed())
+				reconcileArchive(ctx, "archive")
+				before := getCluster(ctx, "default", "external").Annotations[SidecarConfigurationHashAnnotation]
+				Expect(before).NotTo(BeEmpty())
+
+				var archive pgbackrestv1.Archive
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "archive", Namespace: "default"}, &archive)).
+					To(Succeed())
+				archive.Spec.InstanceSidecarConfiguration.Resources.Limits[corev1.ResourceMemory] =
+					resource.MustParse("2Gi")
+				Expect(k8sClient.Update(ctx, &archive)).To(Succeed())
+
+				reconcileArchive(ctx, "archive")
+				Expect(getCluster(ctx, "default", "external").Annotations[SidecarConfigurationHashAnnotation]).
+					NotTo(Equal(before))
+				Expect(getCluster(ctx, "default", "disabled").Annotations).
+					NotTo(HaveKey(SidecarConfigurationHashAnnotation))
+			})
+	})
 })
 
 var _ = Describe("sidecarConfigurationChangedPredicate", func() {

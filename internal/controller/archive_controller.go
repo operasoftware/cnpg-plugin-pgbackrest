@@ -146,17 +146,17 @@ func (r *ArchiveReconciler) sidecarConfigurationHash(
 	return hex.EncodeToString(sum.Sum(nil)[:8]), nil
 }
 
-// referredArchives returns the Archives a Cluster refers to. The archive of a disabled
-// plugin entry is skipped: CloudNativePG does not load it, so it injects no sidecar.
+// referredArchives returns the Archives a Cluster refers to if CloudNativePG loads the plugin for
+// it, by the rule of its cluster controller: only then does the lifecycle hook inject the sidecar.
 func referredArchives(cluster *cnpgv1.Cluster) []types.NamespacedName {
-	pluginConfiguration := config.NewFromCluster(cluster)
-	enabled := slices.ContainsFunc(cluster.Spec.Plugins, func(p cnpgv1.PluginConfiguration) bool {
-		return p.Name == metadata.PluginName && p.IsEnabled()
-	})
-	if !enabled {
-		pluginConfiguration.PgbackrestObjectName = ""
+	loaded := slices.Contains(cnpgv1.GetPluginConfigurationEnabledPluginNames(cluster.Spec.Plugins),
+		metadata.PluginName) ||
+		slices.Contains(cnpgv1.GetExternalClustersEnabledPluginNames(cluster.Spec.ExternalClusters),
+			metadata.PluginName)
+	if !loaded {
+		return nil
 	}
-	return pluginConfiguration.GetReferredArchiveObjectsKey()
+	return config.NewFromCluster(cluster).GetReferredArchiveObjectsKey()
 }
 
 func indexClusterArchives(obj client.Object) []string {
