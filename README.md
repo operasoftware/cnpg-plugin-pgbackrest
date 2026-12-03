@@ -17,6 +17,7 @@ plugin for [CloudNativePG](https://cloudnative-pg.io/).
   - [Backup](#backup)
   - [Restore](#restore)
   - [Replica clusters](#replica-clusters)
+  - [Metrics](#metrics)
 
 ## Features
 
@@ -219,8 +220,9 @@ pgBackRest expires backups from the repository on its own, but it does not know 
 the CNPG `Backup` objects that point to them. The sidecar running on the primary periodically
 deletes the `completed` `Backup` objects of the cluster whose backup ID is not in the
 pgBackRest catalog anymore. The period is set by
-`instanceSidecarConfiguration.catalogMaintenanceIntervalSeconds` (default `1800`; `0`
-disables the cleanup, otherwise at least `60`).
+`instanceSidecarConfiguration.catalogMaintenanceIntervalSeconds` (default `1800`, otherwise
+at least `60`). `0` disables only the cleanup: the recovery window behind the
+[metrics](#metrics) keeps being refreshed every 30 minutes.
 
 The plugin only performs the cleanup when the configuration is considered safe: the stanza
 matches and all repositories are reported as readable.
@@ -236,6 +238,54 @@ matches and all repositories are reported as readable.
 > Only `Backup` objects labeled `cnpg.io/cluster=<cluster>` are considered. Both
 > `ScheduledBackup` and `kubectl cnpg backup` set the label; a hand-applied `Backup`
 > manifest without it is never cleaned up. Failed backups are left untouched.
+
+### Metrics
+
+Every instance exposes these gauges through the CloudNativePG metrics endpoint. Plugin
+metrics need CloudNativePG 1.27 or later: older operators never call the metrics service.
+Every value is a Unix timestamp, `0` means "no value" (see below for the per-repository metric).
+
+| Metric | Meaning |
+| --- | --- |
+| `cnpg_pgbackrest_first_recoverability_point` | The oldest point in time the stanza can be recovered to |
+| `cnpg_pgbackrest_last_available_backup_timestamp` | The end time of the last successful backup |
+| `cnpg_pgbackrest_last_failed_backup_timestamp` | The last time a backup request failed |
+| `cnpg_pgbackrest_last_full_catalog_read_timestamp` | The last time the catalog was read in full from every repository |
+| `cnpg_pgbackrest_last_partial_catalog_read_timestamp` | The last time the catalog was read while at least one repository could not be read |
+| `cnpg_pgbackrest_last_backup_timestamp{repo, type}` | The stop time of the last completed backup of the given type in the given repository |
+
+`cnpg_pgbackrest_last_backup_timestamp` has one series for each `type` (`full`, `diff`, `incr`) of
+every configured repository the catalog has been read from: `repo` is the repository number,
+starting at `1`, in the order of `spec.configuration.repositories`. A repository that has not been
+read yet, or a window read from other repositories than the configured ones, has no series at all,
+so an alert on the age of a backup does not fire on a repository nothing is known about. Within a
+repository that has been read, `0` means that it holds no completed backup of that type; `diff`
+and `incr` go back to `0` when pgBackRest expires their chain. A repository that cannot be read
+keeps its last known values. The values come from `repositoryBackups` of the window below.
+
+A completed backup is one with both a start and a stop time, the same rule as for
+`cnpg_pgbackrest_last_available_backup_timestamp`: the `error` flag that pgBackRest sets on a
+backup with page checksum errors is not taken into account. After the repositories of the
+`Archive` are reordered, the `repo` labels follow the old numbers until the next catalog read.
+Setting `PGBACKREST_TYPE` in `instanceSidecarConfiguration.env` filters what `pgbackrest info`
+reports and is not supported.
+
+Scrapes do not run pgBackRest. The values come from
+`Archive.status.stanzaRecoveryWindow.<stanza>`, which the sidecar of the current primary writes
+after every backup and every `catalogMaintenanceIntervalSeconds` (every 30 minutes when it is
+`0`), so they may lag by up to that interval. The metrics without labels report a window read from
+other repositories than the configured ones as `0`, except for the last failed backup, until the
+new repositories have been read. The `Archive` CRD must be upgraded together with the plugin: an
+older CRD accepts the status update but drops the window, or only its `repositoryBackups`, so the
+metrics stay at `0` or `cnpg_pgbackrest_last_backup_timestamp` has no series; the sidecar of the
+primary then logs a warning that the recovery window was not persisted.
+
+Besides the timestamps above, each `stanzaRecoveryWindow` entry carries `repositoryBackups`: for
+every repository read (`repo`, starting at `1`) the stop times of its last completed backups
+`lastFullBackupTime`, `lastDiffBackupTime` and `lastIncrBackupTime`, each omitted when there is
+no such backup. A sidecar built before this field drops `repositoryBackups` on every status write
+of its own, not only until the next catalog read: as long as a pod runs such a sidecar, each backup
+it takes, and each catalog read while it is the primary, removes the list again.
 
 ### Configuring WAL Archiving
 

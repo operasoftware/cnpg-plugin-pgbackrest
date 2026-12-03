@@ -102,6 +102,24 @@ var _ = Describe("ExtendedClient Get", func() {
 		Expect(extendedClient.cachedObjects[0].entry.GetName()).To(Equal("test-object-store"))
 	})
 
+	It("hands out independent copies of a cached Archive on every hit", func(ctx SpecContext) {
+		key := client.ObjectKeyFromObject(archive)
+		stored := &v1.Archive{}
+		Expect(extendedClient.Get(ctx, key, stored)).To(Succeed())
+		stored.Status.StanzaRecoveryWindow = map[string]v1.RecoveryWindow{"s": {}}
+		Expect(extendedClient.cachedObjects).To(HaveLen(1))
+		extendedClient.cachedObjects[0].entry = stored.DeepCopy()
+
+		second := &v1.Archive{}
+		Expect(extendedClient.Get(ctx, key, second)).To(Succeed())
+		changed := metav1.Now()
+		second.Status.StanzaRecoveryWindow["s"] = v1.RecoveryWindow{FirstRecoverabilityPoint: &changed}
+
+		third := &v1.Archive{}
+		Expect(extendedClient.Get(ctx, key, third)).To(Succeed())
+		Expect(third.Status.StanzaRecoveryWindow["s"].FirstRecoverabilityPoint).To(BeNil())
+	})
+
 	It("distinguishes objects with same key but different types", func(ctx SpecContext) {
 		// Add a Secret with the same name as the archive to the cache
 		secretSameName := &corev1.Secret{

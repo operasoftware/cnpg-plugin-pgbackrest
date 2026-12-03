@@ -74,11 +74,13 @@ func Start(ctx context.Context) error {
 		return err
 	}
 
-	customCacheClient := extendedclient.NewExtendedClient(mgr.GetClient())
+	customCacheClient, metricsClient := newSidecarClients(mgr.GetClient())
 
 	if err := mgr.Add(&CNPGI{
-		Client:       customCacheClient,
-		InstanceName: podName,
+		Client:        customCacheClient,
+		MetricsClient: metricsClient,
+		APIReader:     mgr.GetAPIReader(),
+		InstanceName:  podName,
 		// TODO: improve
 		PGDataPath:     viper.GetString("pgdata"),
 		PGWALPath:      path.Join(viper.GetString("pgdata"), "pg_wal"),
@@ -90,7 +92,8 @@ func Start(ctx context.Context) error {
 	}
 
 	if err := mgr.Add(&CatalogMaintenanceRunnable{
-		Client: customCacheClient,
+		Client:    customCacheClient,
+		APIReader: mgr.GetAPIReader(),
 		ClusterKey: types.NamespacedName{
 			Namespace: namespace,
 			Name:      clusterName,
@@ -106,4 +109,11 @@ func Start(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// newSidecarClients returns the caching client shared by WAL archiving, backups and the catalog
+// maintenance, and a separate one for the metrics: the caching client holds its lock across the
+// network read, so a scrape stuck on the API server must not hold the lock of WAL archiving.
+func newSidecarClients(base client.Client) (shared, metrics client.Client) {
+	return extendedclient.NewExtendedClient(base), extendedclient.NewExtendedClient(base)
 }

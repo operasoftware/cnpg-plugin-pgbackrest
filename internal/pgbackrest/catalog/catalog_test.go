@@ -18,6 +18,8 @@ limitations under the License.
 package catalog
 
 import (
+	"fmt"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -269,6 +271,42 @@ var _ = Describe("pgbackrest info parsing", func() {
 		Entry("more repositories than configured", 0, []int{0, 0}, 1, false),
 	)
 
+	DescribeTable("classifies how much of the configured repositories the catalog describes",
+		func(name string, stanzaCode int, repoCodes []int, backups string, configured int, expected Completeness) {
+			repos := make([]string, 0, len(repoCodes))
+			for idx, code := range repoCodes {
+				repos = append(repos, fmt.Sprintf(
+					`{ "cipher": "none", "key": %d, "status": { "code": %d, "message": "x" } }`, idx+1, code))
+			}
+			rawJSON := fmt.Sprintf(`[{
+  "archive": [], "backup": %s, "cipher": "none", "db": [], "name": %q,
+  "repo": [%s], "status": { "code": %d, "message": "x" }
+}]`, backups, name, strings.Join(repos, ","), stanzaCode)
+
+			result, err := NewCatalogFromPgbackrestInfo(rawJSON)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(result.Completeness("s", configured)).To(Equal(expected))
+		},
+		Entry("both repositories read", "s", 0, []int{0, 0}, "[]", 2, CatalogFull),
+		Entry("second repository empty", "s", 0, []int{0, 2}, "[]", 2, CatalogFull),
+		Entry("both repositories empty", "s", 2, []int{2, 2}, "[]", 2, CatalogFull),
+		Entry("mixed, second repository failed", "s", 4, []int{0, 99}, "[]", 2, CatalogPartial),
+		Entry("mixed, first empty and second failed", "s", 4, []int{2, 99}, "[]", 2, CatalogPartial),
+		Entry("mixed, second repository lacks the stanza", "s", 4, []int{0, 1}, "[]", 2, CatalogPartial),
+		Entry("one repository in the output, two configured", "s", 0, []int{0}, "[]", 2, CatalogPartial),
+		Entry("every repository failed", "s", 99, []int{99, 99}, "[]", 2, CatalogUnusable),
+		Entry("database mismatch, repositories look fine", "s", 5, []int{0, 0}, "[]", 2, CatalogUnusable),
+		Entry("database mismatch, second repository failed", "s", 5, []int{0, 99}, "[]", 2, CatalogUnusable),
+		Entry("other stanza name", "other", 0, []int{0, 0}, "[]", 2, CatalogUnusable),
+		Entry("stanza missing", "s", 1, []int{1}, "[]", 1, CatalogUnusable),
+		Entry("no repositories expected", "s", 0, []int{0}, "[]", 0, CatalogUnusable),
+	)
+
+	It("classifies a nil catalog as unusable", func() {
+		var missing *Catalog
+		Expect(missing.Completeness("s", 1)).To(Equal(CatalogUnusable))
+	})
+
 	// It("can find the closest backup info when there is one", func() {
 	// 	recoveryTarget := &v1.RecoveryTarget{TargetTime: time.Now().Format("2006-01-02 15:04:04")}
 	// 	closestBackupInfo, err := catalog.FindBackupInfo(recoveryTarget)
@@ -393,3 +431,115 @@ var _ = Describe("pgbackrest info parsing", func() {
 // 		)))
 // 	})
 // })
+
+var _ = Describe("last backups by repository", func() {
+	backup := func(label, backupType string, repoKey int, stop int64) string {
+		database := ""
+		if repoKey != 0 {
+			database = fmt.Sprintf(`"database": {"id": 1, "repo-key": %d},`, repoKey)
+		}
+		start := stop - 10
+		if stop == 0 {
+			start = 0
+		}
+		return fmt.Sprintf(`{
+      "label": %q, "type": %q, %s
+      "archive": {"start": "000000010000000000000001", "stop": "000000010000000000000001"},
+      "lsn": {"start": "0/1", "stop": "0/2"},
+      "timestamp": {"start": %d, "stop": %d}
+    }`, label, backupType, database, start, stop)
+	}
+	repo := func(key, code int) string {
+		return fmt.Sprintf(`{"key": %d, "status": {"code": %d, "message": "x"}}`, key, code)
+	}
+	catalogOf := func(repos string, backups ...string) *Catalog {
+		raw := fmt.Sprintf(`[{"name": "main", "status": {"code": 0, "message": "ok"}, "repo": [%s], "backup": [%s]}]`,
+			repos, strings.Join(backups, ","))
+		parsed, err := NewCatalogFromPgbackrestInfo(raw)
+		Expect(err).ToNot(HaveOccurred())
+		return parsed
+	}
+	unix := func(seconds int64) *time.Time {
+		t := time.Unix(seconds, 0)
+		return &t
+	}
+
+	It("reports the last successful backup of every type for every readable repository", func() {
+		c := catalogOf(repo(1, 0)+","+repo(2, 0),
+			backup("F1", "full", 1, 1000),
+			backup("D1", "diff", 1, 2000),
+			backup("I1", "incr", 1, 3000),
+			backup("F2", "full", 1, 1500),
+			backup("F3", "full", 2, 1200),
+		)
+
+		Expect(c.LastBackupsByRepository()).To(Equal([]RepositoryLastBackups{
+			{Repo: 1, Full: unix(1500), Diff: unix(2000), Incr: unix(3000)},
+			{Repo: 2, Full: unix(1200)},
+		}))
+	})
+
+	It("omits a repository that could not be read even when it has backups listed", func() {
+		c := catalogOf(repo(1, 0)+","+repo(2, 99),
+			backup("F1", "full", 1, 1000),
+			backup("F2", "full", 2, 1200),
+		)
+
+		Expect(c.LastBackupsByRepository()).To(Equal([]RepositoryLastBackups{
+			{Repo: 1, Full: unix(1000)},
+		}))
+	})
+
+	It("reports an empty readable repository with no times", func() {
+		c := catalogOf(repo(1, 2))
+
+		Expect(c.LastBackupsByRepository()).To(Equal([]RepositoryLastBackups{{Repo: 1}}))
+	})
+
+	It("ignores backups of an unknown type or without a repository", func() {
+		c := catalogOf(repo(1, 0),
+			backup("W1", "weird", 1, 5000),
+			backup("N1", "full", 0, 6000),
+		)
+
+		Expect(c.LastBackupsByRepository()).To(Equal([]RepositoryLastBackups{{Repo: 1}}))
+	})
+
+	It("ignores a backup that has not finished", func() {
+		c := catalogOf(repo(1, 0),
+			backup("F1", "full", 1, 1000),
+			backup("F2", "full", 1, 0),
+		)
+
+		Expect(c.LastBackupsByRepository()).To(Equal([]RepositoryLastBackups{
+			{Repo: 1, Full: unix(1000)},
+		}))
+	})
+
+	It("skips a repository key below one", func() {
+		c := catalogOf(repo(0, 0)+","+repo(-1, 0)+","+repo(1, 0),
+			backup("F1", "full", 1, 1000),
+		)
+
+		Expect(c.LastBackupsByRepository()).To(Equal([]RepositoryLastBackups{
+			{Repo: 1, Full: unix(1000)},
+		}))
+	})
+
+	It("keeps the first of repeated repository keys", func() {
+		c := catalogOf(repo(1, 0)+","+repo(2, 99)+","+repo(1, 0)+","+repo(2, 0),
+			backup("F1", "full", 1, 1000),
+			backup("F2", "full", 2, 1200),
+		)
+
+		Expect(c.LastBackupsByRepository()).To(Equal([]RepositoryLastBackups{
+			{Repo: 1, Full: unix(1000)},
+		}))
+	})
+
+	It("returns nothing for a nil catalog or a catalog without repositories", func() {
+		var nilCatalog *Catalog
+		Expect(nilCatalog.LastBackupsByRepository()).To(BeEmpty())
+		Expect((&Catalog{}).LastBackupsByRepository()).To(BeEmpty())
+	})
+})

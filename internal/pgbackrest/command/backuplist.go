@@ -42,14 +42,29 @@ package command
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
+	"time"
 
 	"github.com/cloudnative-pg/machinery/pkg/log"
 
 	pgbackrestApi "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/api"
 	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/catalog"
 )
+
+type queryTimeoutKey struct{}
+
+// WithQueryTimeout returns a context that bounds every single `pgbackrest info` call made with it by d.
+func WithQueryTimeout(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, queryTimeoutKey{}, d)
+}
+
+// QueryTimeout returns the timeout set by WithQueryTimeout, if any.
+func QueryTimeout(ctx context.Context) (time.Duration, bool) {
+	d, ok := ctx.Value(queryTimeoutKey{}).(time.Duration)
+	return d, ok
+}
 
 func executeQueryCommand(
 	ctx context.Context,
@@ -58,8 +73,6 @@ func executeQueryCommand(
 	additionalOptions []string,
 	env []string,
 ) (string, error) {
-	contextLogger := log.FromContext(ctx).WithName("pgbackrest")
-
 	//nolint:prealloc
 	options := []string{"info", "--output", "json"}
 
@@ -76,18 +89,38 @@ func executeQueryCommand(
 	options = append(options, "--stanza", stanza)
 	options = append(options, additionalOptions...)
 
+	if timeout, ok := QueryTimeout(ctx); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
+	return runPgbackrest(ctx, env, options...)
+}
+
+// ErrBackupNotFound is returned when the requested backup is absent from the pgbackrest catalog.
+var ErrBackupNotFound = errors.New("backup not found in the pgbackrest catalog")
+
+// pgbackrestWaitDelay is a variable so that tests can shorten it.
+var pgbackrestWaitDelay = 5 * time.Second
+
+// runPgbackrest is a variable so that tests can replace the process start.
+var runPgbackrest = func(ctx context.Context, env []string, args ...string) (string, error) {
+	contextLogger := log.FromContext(ctx).WithName("pgbackrest")
+
 	var stdoutBuffer bytes.Buffer
 	var stderrBuffer bytes.Buffer
-	cmd := exec.Command("pgbackrest", options...) // #nosec G204
+	cmd := exec.CommandContext(ctx, "pgbackrest", args...) // #nosec G204
 	cmd.Env = env
 	cmd.Stdout = &stdoutBuffer
 	cmd.Stderr = &stderrBuffer
-	err = cmd.Run()
-	if err != nil {
+	// A child that inherited stdout or stderr must not keep Run alive past the deadline.
+	cmd.WaitDelay = pgbackrestWaitDelay
+	if err := cmd.Run(); err != nil {
 		contextLogger.Error(err,
 			"Can't extract backup list",
 			"command", "pgbackrest",
-			"options", options,
+			"options", args,
 			"stdout", stdoutBuffer.String(),
 			"stderr", stderrBuffer.String())
 		return "", err
@@ -128,23 +161,24 @@ func GetBackupList(
 
 // GetBackupByAnnotatedName uses a name stored in an annotation to retrieve the backup.
 // That's not something supported natively so all backups must be retrieved first.
+// It returns the single-backup catalog (info --set) and the full catalog read before it.
 func GetBackupByAnnotatedName(
 	ctx context.Context,
 	backupName string,
 	stanza string,
 	pgbackrestConfiguration *pgbackrestApi.PgbackrestConfiguration,
 	env []string,
-) (*catalog.Catalog, error) {
+) (single, full *catalog.Catalog, err error) {
 	contextLogger := log.FromContext(ctx)
 	fullCatalog, err := GetBackupList(ctx, pgbackrestConfiguration, stanza, env)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	backupID := fullCatalog.GetBackupIDFromAnnotatedName(backupName)
 	if backupID == "" {
-		contextLogger.Error(err, "Can't find backup with name",
+		contextLogger.Error(ErrBackupNotFound, "Can't find backup with name",
 			"name", backupName)
-		return nil, err
+		return nil, nil, fmt.Errorf("%w: %s", ErrBackupNotFound, backupName)
 	}
 
 	rawJSON, err := executeQueryCommand(
@@ -155,12 +189,21 @@ func GetBackupByAnnotatedName(
 		env,
 	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	contextLogger.Debug("raw backup pgbackrest object", "rawPgbackrestObject", rawJSON)
 
-	return catalog.NewSingleBackupCatalogFromPgbackrestInfo(rawJSON)
+	singleCatalog, err := catalog.NewSingleBackupCatalogFromPgbackrestInfo(rawJSON)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The backup can disappear between the two info calls.
+	if len(singleCatalog.Backups) == 0 {
+		return nil, nil, fmt.Errorf("%w: %s", ErrBackupNotFound, backupName)
+	}
+
+	return singleCatalog, fullCatalog, nil
 }
 
 // GetLatestBackup returns the latest executed backup

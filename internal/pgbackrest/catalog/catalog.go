@@ -21,6 +21,7 @@ package catalog
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -279,7 +280,7 @@ type PgbackrestBackupLSN struct {
 // PgbackrestBackupDatabase contains identifying metadata of the database in the stanza
 type PgbackrestBackupDatabase struct {
 	ID       int    `json:"id"`
-	RepoKey  int    `json:"repo_key"`
+	RepoKey  int    `json:"repo-key"`
 	SystemID int64  `json:"system-id,omitempty"`
 	Version  string `json:"version,omitempty"`
 }
@@ -326,6 +327,9 @@ type PgbackrestBackup struct {
 
 	// Backup type
 	Type string `json:"type"`
+
+	// The database (and thereby the repository) the backup is stored in
+	Database PgbackrestBackupDatabase `json:"database"`
 }
 
 // Catalog represents a catalog of archive and backup storages of a specific stanza
@@ -351,6 +355,10 @@ const (
 	// status. With one repository holding backups and another still empty this is the
 	// expected answer, so it says nothing about any repository having failed.
 	StanzaStatusCodeMixed = 4
+	// StanzaStatusCodePgMismatch means the repositories hold data of different databases.
+	StanzaStatusCodePgMismatch = 5
+	// StanzaStatusCodeOther is a catch-all for errors; also reported for a repository that could not be read.
+	StanzaStatusCodeOther = 99
 )
 
 // PgbackrestStanzaStatus is the "status" object that "pgbackrest info" reports for a
@@ -399,10 +407,111 @@ func (catalog *Catalog) DescribesRepositories(repositories int) bool {
 	return true
 }
 
+// Completeness tells how much of the configured repositories a catalog describes.
+type Completeness int
+
+const (
+	// CatalogUnusable means nothing in the catalog can be trusted.
+	CatalogUnusable Completeness = iota
+	// CatalogPartial means some repositories were read and others were not.
+	CatalogPartial
+	// CatalogFull means every configured repository was read completely.
+	CatalogFull
+)
+
+// Completeness classifies the catalog of the given stanza against the number of
+// configured repositories. "pgbackrest info" exits 0 even when a repository cannot be
+// read, so the status codes are the only signal.
+func (catalog *Catalog) Completeness(stanza string, repositories int) Completeness {
+	// DescribesRepositories does not look at the name
+	if catalog == nil || catalog.Stanza != stanza {
+		return CatalogUnusable
+	}
+
+	// Must precede the repository walk: the repositories of a mismatched stanza may all look fine.
+	if catalog.Status.Code == StanzaStatusCodePgMismatch || repositories <= 0 {
+		return CatalogUnusable
+	}
+
+	if catalog.DescribesRepositories(repositories) {
+		return CatalogFull
+	}
+
+	for _, repo := range catalog.Repos {
+		if describesContent(repo.Status.Code) {
+			return CatalogPartial
+		}
+	}
+
+	return CatalogUnusable
+}
+
 // describesContent tells whether a status code belongs to a repository whose content
 // could be read in full; an empty repository has been read as completely as a used one.
 func describesContent(statusCode int) bool {
 	return statusCode == StanzaStatusCodeOk || statusCode == StanzaStatusCodeNoBackup
+}
+
+// RepositoryLastBackups holds the stop time of the last completed backup of every type in one repository.
+type RepositoryLastBackups struct {
+	Repo int
+	Full *time.Time
+	Diff *time.Time
+	Incr *time.Time
+}
+
+// LastBackupsByRepository returns one entry for every repository whose content could be read
+// (describesContent), ordered by Repo; a readable repository without backups gets an entry with nil times.
+// A key below one or repeated (the first one wins) is skipped: the CRD rejects such a list, and with it
+// the whole status write.
+func (catalog *Catalog) LastBackupsByRepository() []RepositoryLastBackups {
+	if catalog == nil {
+		return nil
+	}
+
+	byRepo := make(map[int]*RepositoryLastBackups, len(catalog.Repos))
+	seen := make(map[int]bool, len(catalog.Repos))
+	var result []RepositoryLastBackups
+	for _, repo := range catalog.Repos {
+		if repo.Key < 1 || seen[repo.Key] {
+			continue
+		}
+		seen[repo.Key] = true
+		if describesContent(repo.Status.Code) {
+			result = append(result, RepositoryLastBackups{Repo: repo.Key})
+		}
+	}
+	slices.SortFunc(result, func(a, b RepositoryLastBackups) int { return a.Repo - b.Repo })
+	for i := range result {
+		byRepo[result[i].Repo] = &result[i]
+	}
+
+	for i := range catalog.Backups {
+		backup := &catalog.Backups[i]
+		entry, readable := byRepo[backup.Database.RepoKey]
+		if !readable || !backup.isBackupDone() {
+			continue
+		}
+
+		var last **time.Time
+		switch backup.Type {
+		case "full":
+			last = &entry.Full
+		case "diff":
+			last = &entry.Diff
+		case "incr":
+			last = &entry.Incr
+		default:
+			continue
+		}
+
+		stop := time.Unix(backup.Time.Stop, 0)
+		if *last == nil || stop.After(**last) {
+			*last = &stop
+		}
+	}
+
+	return result
 }
 
 // NewSingleBackupCatalogFromPgbackrestInfo parses the output of pgbackrest info
