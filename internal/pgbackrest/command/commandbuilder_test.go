@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	pgbackrestApi "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/api"
+	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/testutil"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -47,9 +48,34 @@ var _ = Describe("pgbackrestWalRestoreOptions", func() {
 		Expect(strings.Join(options, " ")).
 			To(
 				Equal(
-					"--repo1-type s3 --repo1-s3-bucket bucket-name --repo1-path / --pg1-path /var/lib/postgres/pgdata --log-level-stderr warn --log-level-console off --stanza test-cluster",
+					"--repo1-type s3 --repo1-s3-bucket bucket-name --repo1-path / --pg1-path /var/lib/postgres/pgdata --log-level-stderr warn --log-level-console off --stanza test-cluster --log-level-file off",
 				))
 	})
+
+	It("should pass --log-level-file exactly once", func(ctx SpecContext) {
+		options, err := CloudWalRestoreOptions(ctx, storageConf, "test-cluster", "/var/lib/postgres/pgdata")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(testutil.CountOption(options, "--log-level-file")).To(Equal(1))
+		Expect(strings.Join(options, " ")).To(ContainSubstring("--log-level-file off"))
+	})
+
+	DescribeTable("should keep the --log-level-file of restoreAdditionalCommandArgs instead of the default",
+		func(ctx SpecContext, userArgs []string, expectedTail string) {
+			storageConf.Wal = &pgbackrestApi.WalBackupConfiguration{
+				RestoreAdditionalCommandArgs: userArgs,
+			}
+			options, err := CloudWalRestoreOptions(ctx, storageConf, "test-cluster", "/var/lib/postgres/pgdata")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(testutil.CountOption(options, "--log-level-file")).To(Equal(1))
+			Expect(strings.Join(options, " ")).To(Equal(
+				"--repo1-type s3 --repo1-s3-bucket bucket-name --repo1-path / --pg1-path /var/lib/postgres/pgdata " +
+					"--log-level-stderr warn --log-level-console off --stanza test-cluster " + expectedTail))
+		},
+		Entry("two-element spelling", []string{"--log-level-file", "debug"}, "--log-level-file debug"),
+		Entry("equals spelling", []string{"--log-level-file=debug"}, "--log-level-file=debug"),
+		Entry("two-element spelling with a value used by another option",
+			[]string{"--log-level-file", "warn"}, "--log-level-file warn"),
+	)
 
 	It("should honor configured stderr log level", func(ctx SpecContext) {
 		storageConf.Log = &pgbackrestApi.LogConfiguration{
@@ -58,7 +84,7 @@ var _ = Describe("pgbackrestWalRestoreOptions", func() {
 		options, err := CloudWalRestoreOptions(ctx, storageConf, "test-cluster", "/var/lib/postgres/pgdata")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(strings.Join(options, " ")).
-			To(ContainSubstring("--log-level-stderr trace --log-level-console off"))
+			To(ContainSubstring("--log-level-stderr trace --log-level-console off --stanza test-cluster --log-level-file off"))
 	})
 
 	It("should generate correct arguments", func(ctx SpecContext) {
@@ -71,7 +97,7 @@ var _ = Describe("pgbackrestWalRestoreOptions", func() {
 		Expect(strings.Join(options, " ")).
 			To(
 				Equal(
-					"--repo1-type s3 --repo1-s3-bucket bucket-name --repo1-path / --pg1-path /var/lib/postgres/pgdata --log-level-stderr warn --log-level-console off --stanza test-cluster --protocol-timeout=60",
+					"--repo1-type s3 --repo1-s3-bucket bucket-name --repo1-path / --pg1-path /var/lib/postgres/pgdata --log-level-stderr warn --log-level-console off --stanza test-cluster --protocol-timeout=60 --log-level-file off",
 				))
 	})
 })
@@ -82,7 +108,7 @@ var _ = Describe("appendLogOptions", func() {
 		options, err := appendLogOptions(ctx, nil, config)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(strings.Join(options, " ")).
-			To(Equal("--log-level-stderr warn --log-level-console off"))
+			To(Equal("--log-level-stderr warn --log-level-console off --log-level-file off"))
 	})
 
 	It("should honor the configured stderr log level while keeping console off", func(ctx SpecContext) {
@@ -94,7 +120,7 @@ var _ = Describe("appendLogOptions", func() {
 		options, err := appendLogOptions(ctx, nil, config)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(strings.Join(options, " ")).
-			To(Equal("--log-level-stderr debug --log-level-console off"))
+			To(Equal("--log-level-stderr debug --log-level-console off --log-level-file off"))
 	})
 
 	It("should default to warn when log configuration is present but levelStderr is empty", func(ctx SpecContext) {
@@ -104,15 +130,32 @@ var _ = Describe("appendLogOptions", func() {
 		options, err := appendLogOptions(ctx, nil, config)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(strings.Join(options, " ")).
-			To(Equal("--log-level-stderr warn --log-level-console off"))
+			To(Equal("--log-level-stderr warn --log-level-console off --log-level-file off"))
 	})
 
 	It("should default to warn when configuration is nil", func(ctx SpecContext) {
 		options, err := appendLogOptions(ctx, nil, nil)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(strings.Join(options, " ")).
-			To(Equal("--log-level-stderr warn --log-level-console off"))
+			To(Equal("--log-level-stderr warn --log-level-console off --log-level-file off"))
 	})
+
+	It("should build the info command with --log-level-file exactly once", func(ctx SpecContext) {
+		options, err := AppendLogOptionsFromConfiguration(ctx, []string{"info", "--output", "json"}, nil)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(testutil.CountOption(options, "--log-level-file")).To(Equal(1))
+	})
+
+	DescribeTable("should not add --log-level-file when it is already present",
+		func(existing ...string) {
+			options, err := appendLogOptions(context.Background(), existing, nil)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(testutil.CountOption(options, "--log-level-file")).To(Equal(1))
+			Expect(options).To(ContainElements(existing))
+		},
+		Entry("two-element spelling", "--log-level-file", "debug"),
+		Entry("equals spelling", "--log-level-file=debug"),
+	)
 
 	DescribeTable("should accept all supported stderr log levels",
 		func(level string) {
@@ -124,7 +167,7 @@ var _ = Describe("appendLogOptions", func() {
 			options, err := appendLogOptions(context.Background(), nil, config)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(strings.Join(options, " ")).
-				To(Equal(fmt.Sprintf("--log-level-stderr %s --log-level-console off", level)))
+				To(Equal(fmt.Sprintf("--log-level-stderr %s --log-level-console off --log-level-file off", level)))
 		},
 		Entry("off", "off"),
 		Entry("error", "error"),

@@ -21,10 +21,13 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	pgbackrestApi "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/api"
 	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/utils"
 )
+
+const logLevelFileOption = "--log-level-file"
 
 // CloudWalRestoreOptions returns the options needed to execute the pgbackrest command successfully
 func CloudWalRestoreOptions(
@@ -43,7 +46,7 @@ func CloudWalRestoreOptions(
 		return nil, err
 	}
 
-	options, err = AppendLogOptionsFromConfiguration(ctx, options, configuration)
+	options, err = AppendLogLevelOptionsFromConfiguration(ctx, options, configuration)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +62,7 @@ func CloudWalRestoreOptions(
 
 	options = configuration.Wal.AppendAdditionalArchiveGetCommandArgs(options)
 
-	return options, nil
+	return AppendLogFileDefault(options), nil
 }
 
 // AppendCloudProviderOptionsFromConfiguration takes an options array and adds the cloud provider specified
@@ -245,20 +248,48 @@ func AppendLogOptionsFromConfiguration(
 	return appendLogOptions(ctx, options, configuration)
 }
 
-// appendLogOptions takes an options array and adds the pgbackrest logging options.
-// When no log configuration is provided it preserves the historical defaults:
-// stderr at "warn".
+// AppendLogLevelOptionsFromConfiguration adds the logging options except the file logging
+// default, for the commands that append user arguments afterwards and then call
+// AppendLogFileDefault.
+func AppendLogLevelOptionsFromConfiguration(
+	_ context.Context,
+	options []string,
+	configuration *pgbackrestApi.PgbackrestConfiguration,
+) (resOptions []string, err error) {
+	return appendLogLevelOptions(options, configuration), nil
+}
+
+// AppendLogFileDefault turns file logging off unless the arguments already set it.
+func AppendLogFileDefault(options []string) []string {
+	// The sidecar runs with a read-only root filesystem.
+	if hasOption(options, logLevelFileOption) {
+		return options
+	}
+	return append(options, logLevelFileOption, "off")
+}
+
+// appendLogOptions takes an options array and adds the pgbackrest logging options,
+// with file logging off unless the options already set it.
+func appendLogOptions(
+	_ context.Context,
+	options []string,
+	configuration *pgbackrestApi.PgbackrestConfiguration,
+) ([]string, error) {
+	return AppendLogFileDefault(appendLogLevelOptions(options, configuration)), nil
+}
+
+// appendLogLevelOptions adds the stderr and console log levels. When no log configuration
+// is provided it preserves the historical defaults: stderr at "warn".
 //
 // Console logging is always pinned to "off" and is deliberately not
 // configurable: the plugin reserves stdout for the machine-readable JSON emitted
 // by "info --output=json", so any console output would corrupt catalog parsing.
 // pgBackRest's own default for log-level-console is "warn", so we must pass the
 // flag explicitly rather than rely on the default.
-func appendLogOptions(
-	_ context.Context,
+func appendLogLevelOptions(
 	options []string,
 	configuration *pgbackrestApi.PgbackrestConfiguration,
-) ([]string, error) {
+) []string {
 	stderrLevel := "warn"
 
 	if configuration != nil {
@@ -268,13 +299,22 @@ func appendLogOptions(
 		}
 	}
 
-	options = append(
+	return append(
 		options,
 		"--log-level-stderr",
 		stderrLevel,
 		"--log-level-console",
 		"off",
 	)
+}
 
-	return options, nil
+// hasOption reports whether argv contains the option in either the
+// "--name value" or the "--name=value" spelling.
+func hasOption(argv []string, name string) bool {
+	for _, arg := range argv {
+		if arg == name || strings.HasPrefix(arg, name+"=") {
+			return true
+		}
+	}
+	return false
 }

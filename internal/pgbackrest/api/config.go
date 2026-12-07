@@ -458,7 +458,15 @@ func appendAdditionalCommandArgs(additionalCommandArgs []string, options []strin
 			optionKeys[key] = true
 		}
 	}
-	for _, additionalCommandArg := range additionalCommandArgs {
+	for i := 0; i < len(additionalCommandArgs); i++ {
+		additionalCommandArg := additionalCommandArgs[i]
+		// The plugin defaults --log-level-file only after these arguments, so they always carry
+		// it, and its value must not be dropped for matching a value of another option.
+		if additionalCommandArg == "--log-level-file" && i+1 < len(additionalCommandArgs) {
+			options = append(options, additionalCommandArg, additionalCommandArgs[i+1])
+			i++
+			continue
+		}
 		key := strings.Split(additionalCommandArg, "=")[0]
 		if key == "" || slices.Contains(options, key) || optionKeys[key] {
 			continue

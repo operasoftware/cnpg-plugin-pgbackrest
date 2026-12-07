@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	pgbackrestApi "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/api"
+	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/testutil"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -72,8 +73,28 @@ var _ = Describe("pgbackrestWalArchiveOptions", func() {
 		Expect(strings.Join(options, " ")).
 			To(
 				Equal(
-					"--compress-type gzip --buffer-size=5MB --io-timeout=60 --repo1-type s3 --repo1-s3-bucket bucket-name --repo1-path / --log-level-stderr warn --log-level-console off --stanza test-cluster",
+					"--compress-type gzip --buffer-size=5MB --io-timeout=60 --repo1-type s3 --repo1-s3-bucket bucket-name --repo1-path / --log-level-stderr warn --log-level-console off --log-level-file off --stanza test-cluster",
 				))
+	})
+
+	It("should pass --log-level-file exactly once", func(ctx SpecContext) {
+		archiver, err := New(ctx, nil, "/tmp/pgbackrest-test-spool", "pgdata", tempEmptyWalArchivePath)
+		Expect(err).ToNot(HaveOccurred())
+
+		options, err := archiver.PgbackrestWalArchiveOptions(ctx, config, "test-cluster")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(testutil.CountOption(options, "--log-level-file")).To(Equal(1))
+	})
+
+	It("should not duplicate --log-level-file set in the additional args", func(ctx SpecContext) {
+		archiver, err := New(ctx, nil, "/tmp/pgbackrest-test-spool", "pgdata", tempEmptyWalArchivePath)
+		Expect(err).ToNot(HaveOccurred())
+
+		config.Wal.ArchiveAdditionalCommandArgs = []string{"--log-level-file=debug"}
+		options, err := archiver.PgbackrestWalArchiveOptions(ctx, config, "test-cluster")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(testutil.CountOption(options, "--log-level-file")).To(Equal(1))
+		Expect(options).To(ContainElement("--log-level-file=debug"))
 	})
 
 	It("should honor configured stderr log level", func(ctx SpecContext) {
@@ -86,7 +107,7 @@ var _ = Describe("pgbackrestWalArchiveOptions", func() {
 		options, err := archiver.PgbackrestWalArchiveOptions(ctx, config, "test-cluster")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(strings.Join(options, " ")).
-			To(ContainSubstring("--log-level-stderr debug --log-level-console off"))
+			To(ContainSubstring("--log-level-stderr debug --log-level-console off --log-level-file off"))
 	})
 })
 

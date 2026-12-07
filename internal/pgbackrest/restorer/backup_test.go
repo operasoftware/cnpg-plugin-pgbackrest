@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	pgbackrestApi "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/api"
+	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/testutil"
 )
 
 var _ = Describe("GetPgbackrestRestoreOptions", func() {
@@ -57,10 +58,20 @@ var _ = Describe("GetPgbackrestRestoreOptions", func() {
 					ContainSubstring("--pg1-path %s", pgDataDir),
 					ContainSubstring("--log-level-stderr warn"),
 					ContainSubstring("--log-level-console off"),
+					ContainSubstring("--log-level-file off"),
 					ContainSubstring("--stanza %s", stanza),
 					ContainSubstring("restore --set %s", backupName),
 				),
 			)
+	})
+
+	It("should pass --log-level-file exactly once", func(ctx SpecContext) {
+		command := NewRestoreCommand(pluginConfig, pgDataDir)
+
+		options, err := command.GetPgbackrestRestoreOptions(ctx, backupName, stanza)
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(testutil.CountOption(options, "--log-level-file")).To(Equal(1))
 	})
 
 	It("should include options from the restore configuration", func(ctx SpecContext) {

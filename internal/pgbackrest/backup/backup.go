@@ -146,7 +146,7 @@ func (b *Command) GetPgbackrestBackupOptions(
 		return nil, err
 	}
 
-	options, err = pgbackrestCommand.AppendLogOptionsFromConfiguration(ctx, options, b.configuration)
+	options, err = pgbackrestCommand.AppendLogLevelOptionsFromConfiguration(ctx, options, b.configuration)
 	if err != nil {
 		return nil, err
 	}
@@ -159,6 +159,7 @@ func (b *Command) GetPgbackrestBackupOptions(
 			)
 		}
 	}
+	options = pgbackrestCommand.AppendLogFileDefault(options)
 
 	options = append(
 		options,

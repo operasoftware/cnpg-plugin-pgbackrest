@@ -27,6 +27,7 @@ import (
 	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/cnpgi/metadata"
 	pgbackrestApi "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/api"
 	pgbackrestCatalog "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/catalog"
+	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/testutil"
 )
 
 var _ = Describe("GetPgbackrestBackupOptions", func() {
@@ -56,8 +57,32 @@ var _ = Describe("GetPgbackrestBackupOptions", func() {
 		Expect(strings.Join(options, " ")).
 			To(
 				Equal(
-					fmt.Sprintf("backup --annotation %s=%s --repo1-type s3 --repo1-s3-bucket bucket-name --repo1-path / --pg1-path %s --pg1-user postgres --pg1-socket-path /controller/run/ --log-level-stderr warn --log-level-console off --stanza %s --lock-path /controller/tmp/pgbackrest --no-archive-check", pgbackrestCatalog.BackupNameAnnotation, backupName, pgDataDir, stanza),
+					fmt.Sprintf("backup --annotation %s=%s --repo1-type s3 --repo1-s3-bucket bucket-name --repo1-path / --pg1-path %s --pg1-user postgres --pg1-socket-path /controller/run/ --log-level-stderr warn --log-level-console off --log-level-file off --stanza %s --lock-path /controller/tmp/pgbackrest --no-archive-check", pgbackrestCatalog.BackupNameAnnotation, backupName, pgDataDir, stanza),
 				))
+	})
+
+	It("should pass --log-level-file exactly once", func(ctx SpecContext) {
+		backupConfig := cnpgApiV1.BackupPluginConfiguration{Name: metadata.PluginName}
+		command := NewBackupCommand(pluginConfig, &backupConfig, pgDataDir)
+
+		options, err := command.GetPgbackrestBackupOptions(ctx, backupName, stanza)
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(testutil.CountOption(options, "--log-level-file")).To(Equal(1))
+	})
+
+	It("should keep a log-level-file parameter of the Backup instead of the default", func(ctx SpecContext) {
+		backupConfig := cnpgApiV1.BackupPluginConfiguration{
+			Name:       metadata.PluginName,
+			Parameters: map[string]string{"log-level-file": "detail"},
+		}
+		command := NewBackupCommand(pluginConfig, &backupConfig, pgDataDir)
+
+		options, err := command.GetPgbackrestBackupOptions(ctx, backupName, stanza)
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(testutil.CountOption(options, "--log-level-file")).To(Equal(1))
+		Expect(options).To(ContainElement("--log-level-file=detail"))
 	})
 
 	It("should include options from the backup configuration", func(ctx SpecContext) {
