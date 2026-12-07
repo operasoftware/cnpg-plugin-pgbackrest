@@ -404,6 +404,12 @@ fails with an error that tells you to enable `backupStandby` or use
   `archive-timeout` (60 seconds by default) before it reaches the backup start
   `LSN`. It is not retried on the primary.
 - CloudNativePG, not the plugin, chooses the standby that runs the backup.
+- The sidecars of the standby and of the primary must run the same pgBackRest
+  version: pgBackRest refuses to talk to another version. While a sidecar image
+  with another pgBackRest version is rolled out, a backup dispatched to a
+  standby fails until the primary runs that image too; with
+  `primaryUpdateStrategy: supervised`, that is until the switchover. Use
+  `target: primary` in the meantime.
 - Port 8432 must be reachable between the instance pods.
 - The pgBackRest TLS server listens on IPv4 only (`0.0.0.0`). Clusters whose pod
   network is IPv6-only are not supported.
