@@ -19,6 +19,7 @@ package specs
 
 import (
 	"fmt"
+	"slices"
 
 	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
 	"github.com/cloudnative-pg/machinery/pkg/stringset"
@@ -26,6 +27,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	pgbackrestv1 "github.com/operasoftware/cnpg-plugin-pgbackrest/api/v1"
+	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/cnpgi/metadata"
+	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/cnpgi/operator/config"
 	pgbackrestApi "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/api"
 )
 
@@ -72,6 +75,20 @@ func BuildRole(
 		},
 		ResourceNames: pgbackrestObjectsSet.ToSortedList(),
 	})
+
+	// The sidecar records the backup outcome only in the Archive of its own backups. The object name
+	// is read from a disabled plugin entry too, hence the separate check.
+	ownEntryEnabled := slices.Contains(
+		cnpgv1.GetPluginConfigurationEnabledPluginNames(cluster.Spec.Plugins), metadata.PluginName)
+	configuration := config.NewFromCluster(cluster)
+	if ownEntryEnabled && configuration != nil && configuration.PgbackrestObjectName != "" {
+		role.Rules = append(role.Rules, rbacv1.PolicyRule{
+			APIGroups:     []string{"pgbackrest.cnpg.opera.com"},
+			Verbs:         []string{"update"},
+			Resources:     []string{"archives/status"},
+			ResourceNames: []string{configuration.PgbackrestObjectName},
+		})
+	}
 
 	role.Rules = append(role.Rules, rbacv1.PolicyRule{
 		APIGroups: []string{

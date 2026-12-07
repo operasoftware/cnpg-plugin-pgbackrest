@@ -35,12 +35,13 @@ type InstanceSidecarConfiguration struct {
 	// SecurityContext for the sidecar container
 	// +optional
 	SecurityContext *corev1.SecurityContext `json:"securityContext,omitempty"`
-	// The catalogMaintenanceIntervalSeconds defines how often
-	// the Backup objects of the cluster are compared with the
-	// pgBackRest catalog and deleted if not present in the
-	// catalog anymore. 0 disables the maintenance.
+	// The catalogMaintenanceIntervalSeconds defines how often the primary
+	// reads the pgBackRest catalog to refresh the recovery window in the
+	// status and to delete the Backup objects of the cluster that are not
+	// in the catalog anymore. 0 disables only the deletion of Backup
+	// objects; the recovery window keeps being refreshed.
 	// +kubebuilder:default:=1800
-	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 60",message="catalogMaintenanceIntervalSeconds must be 0 (disabled) or at least 60"
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 60",message="catalogMaintenanceIntervalSeconds must be 0 (no deletion of Backup objects) or at least 60"
 	// +optional
 	CatalogMaintenanceIntervalSeconds *int32 `json:"catalogMaintenanceIntervalSeconds,omitempty"`
 }
@@ -53,10 +54,55 @@ type ArchiveSpec struct {
 	InstanceSidecarConfiguration InstanceSidecarConfiguration `json:"instanceSidecarConfiguration,omitempty"`
 }
 
+// RepositoryBackups is the last successful backup of every type in one repository.
+type RepositoryBackups struct {
+	// The number of the repository in the pgBackRest configuration, starting at 1
+	// +kubebuilder:validation:Minimum=1
+	Repo int32 `json:"repo"`
+	// The end time of the last successful full backup
+	// +optional
+	LastFullBackupTime *metav1.Time `json:"lastFullBackupTime,omitempty"`
+	// The end time of the last successful differential backup
+	// +optional
+	LastDiffBackupTime *metav1.Time `json:"lastDiffBackupTime,omitempty"`
+	// The end time of the last successful incremental backup
+	// +optional
+	LastIncrBackupTime *metav1.Time `json:"lastIncrBackupTime,omitempty"`
+}
+
+// RecoveryWindow describes what the pgBackRest catalog of a stanza holds.
+type RecoveryWindow struct {
+	// The oldest point in time the stanza can be recovered to
+	// +optional
+	FirstRecoverabilityPoint *metav1.Time `json:"firstRecoverabilityPoint,omitempty"`
+	// The end time of the last successful backup
+	// +optional
+	LastSuccessfulBackupTime *metav1.Time `json:"lastSuccessfulBackupTime,omitempty"`
+	// The time of the last failed backup request: set when a backup fails at any step after
+	// the Archive was read (stanza creation, the backup itself, reading the result); never cleared
+	// +optional
+	LastFailedBackupTime *metav1.Time `json:"lastFailedBackupTime,omitempty"`
+	// The last time every repository of the stanza was read completely
+	// +optional
+	LastFullCatalogReadTime *metav1.Time `json:"lastFullCatalogReadTime,omitempty"`
+	// The last time only some repositories of the stanza could be read
+	// +optional
+	LastPartialCatalogReadTime *metav1.Time `json:"lastPartialCatalogReadTime,omitempty"`
+	// The set of repositories the window was read from; a window of another set is not reported
+	// +optional
+	Repositories string `json:"repositories,omitempty"`
+	// The last successful backup of every type in each repository that was read, by repository number
+	// +optional
+	// +listType=map
+	// +listMapKey=repo
+	RepositoryBackups []RepositoryBackups `json:"repositoryBackups,omitempty"`
+}
+
 // ArchiveStatus defines the observed state of Archive.
 type ArchiveStatus struct {
-	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
+	// The recovery window of every stanza, keyed by stanza name
+	// +optional
+	StanzaRecoveryWindow map[string]RecoveryWindow `json:"stanzaRecoveryWindow,omitempty"`
 }
 
 // +kubebuilder:object:root=true
