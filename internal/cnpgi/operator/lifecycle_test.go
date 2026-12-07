@@ -24,6 +24,7 @@ import (
 	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
 	"github.com/cloudnative-pg/cloudnative-pg/pkg/utils"
 	"github.com/cloudnative-pg/cnpg-i/pkg/lifecycle"
+	"github.com/spf13/viper"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -129,7 +130,7 @@ var _ = Describe("LifecycleImplementation", func() {
 				ObjectDefinition: jobJSON,
 			}
 
-			response, err := reconcileJob(ctx, cluster, request, nil, nil, nil)
+			response, err := reconcileJob(ctx, cluster, request, pluginConfiguration, nil, nil, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(response).NotTo(BeNil())
 			Expect(response.JsonPatch).NotTo(BeEmpty())
@@ -150,7 +151,7 @@ var _ = Describe("LifecycleImplementation", func() {
 				ObjectDefinition: jobJSON,
 			}
 
-			response, err := reconcileJob(ctx, cluster, request, nil, nil, nil)
+			response, err := reconcileJob(ctx, cluster, request, pluginConfiguration, nil, nil, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(response).To(BeNil())
 		})
@@ -160,7 +161,7 @@ var _ = Describe("LifecycleImplementation", func() {
 				ObjectDefinition: []byte("invalid-json"),
 			}
 
-			response, err := reconcileJob(ctx, cluster, request, nil, nil, nil)
+			response, err := reconcileJob(ctx, cluster, request, pluginConfiguration, nil, nil, nil)
 			Expect(err).To(HaveOccurred())
 			Expect(response).To(BeNil())
 		})
@@ -187,7 +188,7 @@ var _ = Describe("LifecycleImplementation", func() {
 					ObjectDefinition: jobJSON,
 				}
 
-				response, err := reconcileJob(ctx, cluster, request, nil, nil, nil)
+				response, err := reconcileJob(ctx, cluster, request, pluginConfiguration, nil, nil, nil)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(response).To(BeNil())
 			})
@@ -312,6 +313,94 @@ var _ = Describe("LifecycleImplementation", func() {
 			envs, err := lifecycleImpl.collectAdditionalEnvs(ctx, nil, nil, withEnv(replicaSourceEnv))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(envs).To(Equal([]corev1.EnvVar{replicaSourceEnv}))
+		})
+	})
+
+	Describe("sidecar image", func() {
+		const globalImage = "registry/sidecar:global"
+
+		BeforeEach(func() {
+			previous := viper.GetString("sidecar-image")
+			viper.Set("sidecar-image", globalImage)
+			DeferCleanup(func() { viper.Set("sidecar-image", previous) })
+		})
+
+		podRequest := func() *lifecycle.OperatorLifecycleRequest {
+			pod := &corev1.Pod{
+				TypeMeta:   podTypeMeta,
+				ObjectMeta: metav1.ObjectMeta{Name: "test-pod"},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "postgres"}}},
+			}
+			podJSON, err := json.Marshal(pod)
+			Expect(err).NotTo(HaveOccurred())
+			return &lifecycle.OperatorLifecycleRequest{ObjectDefinition: podJSON}
+		}
+		jobRequest := func() *lifecycle.OperatorLifecycleRequest {
+			job := &batchv1.Job{
+				TypeMeta:   jobTypeMeta,
+				ObjectMeta: metav1.ObjectMeta{Name: "test-job"},
+				Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{utils.JobRoleLabelName: "full-recovery"}},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "full-recovery"}}},
+				}},
+			}
+			jobJSON, err := json.Marshal(job)
+			Expect(err).NotTo(HaveOccurred())
+			return &lifecycle.OperatorLifecycleRequest{ObjectDefinition: jobJSON}
+		}
+		sidecarImageOf := func(response *lifecycle.OperatorLifecycleResponse) string {
+			var patch []struct {
+				Path  string             `json:"path"`
+				Value []corev1.Container `json:"value"`
+			}
+			Expect(json.Unmarshal(response.JsonPatch, &patch)).To(Succeed())
+			for _, op := range patch {
+				if op.Path == "/spec/initContainers" {
+					Expect(op.Value).To(HaveLen(1))
+					return op.Value[0].Image
+				}
+				if op.Path == "/spec/template/spec/initContainers" {
+					Expect(op.Value).To(HaveLen(1))
+					return op.Value[0].Image
+				}
+			}
+			Fail("no initContainers patch found")
+			return ""
+		}
+
+		It("uses the operator-wide image when the parameter is not set", func(ctx SpecContext) {
+			response, err := reconcilePod(ctx, cluster, podRequest(), pluginConfiguration, nil, nil, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(sidecarImageOf(response)).To(Equal(globalImage))
+		})
+
+		It("uses the per-cluster image in the instance pod", func(ctx SpecContext) {
+			pluginConfiguration.SidecarImage = "registry/sidecar:canary"
+			response, err := reconcilePod(ctx, cluster, podRequest(), pluginConfiguration, nil, nil, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(sidecarImageOf(response)).To(Equal("registry/sidecar:canary"))
+		})
+
+		It("uses the per-cluster image in the full recovery job", func(ctx SpecContext) {
+			pluginConfiguration.SidecarImage = "registry/sidecar:canary"
+			response, err := reconcileJob(ctx, cluster, jobRequest(), pluginConfiguration, nil, nil, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(sidecarImageOf(response)).To(Equal("registry/sidecar:canary"))
+		})
+
+		It("uses the operator-wide image in the full recovery job when the parameter is not set", func(ctx SpecContext) {
+			response, err := reconcileJob(ctx, cluster, jobRequest(), pluginConfiguration, nil, nil, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(sidecarImageOf(response)).To(Equal(globalImage))
+		})
+
+		It("takes the image from the plugin entry with enabled: false via NewFromCluster", func(ctx SpecContext) {
+			cluster.Spec.Plugins[0].Enabled = ptr.To(false)
+			cluster.Spec.Plugins[0].Parameters["sidecarImage"] = "registry/sidecar:canary"
+			configuration := config.NewFromCluster(cluster)
+			response, err := reconcilePod(ctx, cluster, podRequest(), configuration, nil, nil, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(sidecarImageOf(response)).To(Equal("registry/sidecar:canary"))
 		})
 	})
 
@@ -574,7 +663,7 @@ var _ = Describe("LifecycleImplementation", func() {
 				RunAsGroup:               ptr.To(int64(1000)),
 			}
 
-			response, err := reconcileJob(ctx, cluster, request, nil, nil, customSecurityContext)
+			response, err := reconcileJob(ctx, cluster, request, pluginConfiguration, nil, nil, customSecurityContext)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(response).NotTo(BeNil())
 			Expect(response.JsonPatch).NotTo(BeEmpty())
@@ -625,7 +714,7 @@ var _ = Describe("LifecycleImplementation", func() {
 				ObjectDefinition: jobJSON,
 			}
 
-			response, err := reconcileJob(ctx, cluster, request, nil, nil, nil)
+			response, err := reconcileJob(ctx, cluster, request, pluginConfiguration, nil, nil, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(response).NotTo(BeNil())
 			Expect(response.JsonPatch).NotTo(BeEmpty())
