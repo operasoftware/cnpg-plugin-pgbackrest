@@ -180,7 +180,7 @@ func (b *Command) GetPgbackrestBackupOptions(
 		"--stanza",
 		stanza,
 		"--lock-path",
-		"/controller/tmp/pgbackrest",
+		pgbackrestCommand.LockPath,
 		"--no-archive-check",
 	)
 
@@ -232,7 +232,7 @@ func (b *Command) getStanzaCreateOptions(
 		"--stanza",
 		stanza,
 		"--lock-path",
-		"/controller/tmp/pgbackrest",
+		pgbackrestCommand.LockPath,
 	)
 
 	return options, nil
