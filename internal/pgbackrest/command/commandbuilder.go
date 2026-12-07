@@ -26,6 +26,9 @@ import (
 	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/utils"
 )
 
+// LockPath is the pgBackRest lock directory of the sidecar
+const LockPath = "/controller/tmp/pgbackrest"
+
 // CloudWalRestoreOptions returns the options needed to execute the pgbackrest command successfully
 func CloudWalRestoreOptions(
 	ctx context.Context,
