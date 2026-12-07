@@ -736,6 +736,22 @@ while kill -0 "$child" 2>/dev/null; do wait "$child"; done
 		Eventually(reloads(first.pid)).WithTimeout(processTimeout).WithPolling(processPolling).Should(Equal(1))
 	})
 
+	It("runs the server with the sidecar lock path and the rest of the sidecar environment", func(ctx SpecContext) {
+		GinkgoT().Setenv("PGBACKREST_STANDIN_MARKER", "kept")
+		envFile := filepath.Join(dir, "env")
+		script := fmt.Sprintf("#!/bin/sh\nenv > %[1]q.tmp && mv %[1]q.tmp %[1]q\nexec sleep 1000\n", envFile)
+		Expect(os.WriteFile(runnable.Binary, []byte(script), 0o700)).To(Succeed()) // #nosec G306
+
+		runnable.tick(ctx)
+		Eventually(func() ([]string, error) {
+			data, err := os.ReadFile(envFile) // #nosec G304
+			return strings.Split(string(data), "\n"), err
+		}).WithTimeout(processTimeout).WithPolling(processPolling).Should(ContainElements(
+			"PGBACKREST_LOCK_PATH=/controller/tmp/pgbackrest",
+			"PGBACKREST_STANDIN_MARKER=kept",
+		))
+	})
+
 	It("restarts after an unexpected exit on the next tick, not in the same one", func(ctx SpecContext) {
 		runnable.tick(ctx)
 		first := running()

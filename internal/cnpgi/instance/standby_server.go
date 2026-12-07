@@ -279,6 +279,9 @@ func (s *StandbyServerRunnable) start(
 		binary = "pgbackrest"
 	}
 	cmd := exec.Command(binary, options...) // #nosec G204
+	// The client does not pass --lock-path to the remote process taking the backup and stanza-create
+	// locks here, and its default under /tmp is not writable in the sidecar.
+	cmd.Env = append(os.Environ(), "PGBACKREST_LOCK_PATH="+pgbackrestCommand.LockPath)
 	// A process group of its own lets us kill the per-connection children with the server.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	streaming, err := execlog.RunStreamingNoWait(cmd, "pgbackrest server")
