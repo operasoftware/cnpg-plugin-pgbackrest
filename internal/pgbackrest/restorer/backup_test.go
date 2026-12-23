@@ -17,6 +17,8 @@ limitations under the License.
 package restorer
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -59,6 +61,7 @@ var _ = Describe("GetPgbackrestRestoreOptions", func() {
 					ContainSubstring("--log-level-console off"),
 					ContainSubstring("--stanza %s", stanza),
 					ContainSubstring("restore --set %s", backupName),
+					ContainSubstring("--type=preserve"),
 				),
 			)
 	})
@@ -93,5 +96,43 @@ var _ = Describe("GetPgbackrestRestoreOptions", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(strings.Join(options, " ")).
 			To(ContainSubstring("--process-max 4"))
+	})
+})
+
+var _ = Describe("Restore recovery type", func() {
+	It("leaves the recovery options chosen by the user in charge", func(ctx SpecContext) {
+		command := NewRestoreCommand(&pgbackrestApi.PgbackrestConfiguration{
+			Restore: &pgbackrestApi.DataRestoreConfiguration{
+				AdditionalCommandArgs: []string{"--target-timeline=2"},
+			},
+		}, "/pg/data")
+
+		options, err := command.GetPgbackrestRestoreOptions(ctx, "test-backup", "cluster-name")
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(options).ToNot(ContainElement("--type=preserve"))
+	})
+})
+
+var _ = Describe("Restore of postgresql.auto.conf", func() {
+	var pgData string
+
+	BeforeEach(func() {
+		pgData = GinkgoT().TempDir()
+		binDir := GinkgoT().TempDir()
+		Expect(os.WriteFile(filepath.Join(binDir, "pgbackrest"), []byte("#!/bin/sh\n"), 0o700)).To(Succeed()) // #nosec G306
+		GinkgoT().Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	})
+
+	It("replaces a read-only postgresql.auto.conf", func(ctx SpecContext) {
+		autoConf := filepath.Join(pgData, "postgresql.auto.conf")
+		Expect(os.WriteFile(autoConf, []byte("work_mem = '1MB'\n"), 0o400)).To(Succeed())
+
+		command := NewRestoreCommand(&pgbackrestApi.PgbackrestConfiguration{}, pgData)
+		Expect(command.Restore(ctx, "test-backup", "cluster-name", os.Environ())).To(Succeed())
+
+		content, err := os.ReadFile(autoConf) // #nosec G304
+		Expect(err).ToNot(HaveOccurred())
+		Expect(string(content)).ToNot(ContainSubstring("work_mem"))
 	})
 })
