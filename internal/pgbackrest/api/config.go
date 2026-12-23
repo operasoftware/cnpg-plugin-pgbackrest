@@ -284,6 +284,13 @@ type DataRestoreConfiguration struct {
 	// +optional
 	Jobs *int32 `json:"jobs,omitempty"`
 
+	// The number of times a failed restore is run again with `--delta`, which keeps
+	// the files already restored. It applies within a single recovery job. Defaults
+	// to 2; 0 disables the retries.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	DeltaRetries *int32 `json:"deltaRetries,omitempty"`
+
 	// AdditionalCommandArgs represents additional arguments that can be appended
 	// to the 'pgbackrest restore' command-line invocation. These arguments
 	// provide flexibility to customize the restore process further according to
@@ -432,6 +439,17 @@ func (c *PgbackrestConfiguration) ShouldCreateStanzaOnBackup() bool {
 // something
 func (credentials PgbackrestCredentials) ArePopulated() bool {
 	return credentials.AWS != nil
+}
+
+// DefaultDeltaRetries is the number of restore retries when deltaRetries is unset
+const DefaultDeltaRetries = 2
+
+// GetDeltaRetries returns how many times a failed restore is retried with delta
+func (cfg *DataRestoreConfiguration) GetDeltaRetries() int {
+	if cfg == nil || cfg.DeltaRetries == nil {
+		return DefaultDeltaRetries
+	}
+	return int(*cfg.DeltaRetries)
 }
 
 // AppendAdditionalRestoreCommandArgs adds custom arguments as pgbackrest restore command-line options

@@ -173,3 +173,11 @@ var _ = Describe("PgbackrestRetention", func() {
 				))
 	})
 })
+
+var _ = Describe("Restore exit codes", func() {
+	It("tells temporary restore failures from permanent ones", func() {
+		Expect((&CloudRestoreError{ExitCode: errorCodeHostConnect}).IsRetriable()).To(BeTrue())
+		Expect((&CloudRestoreError{ExitCode: errorCodeBackupSetInvalid}).IsRetriable()).To(BeFalse())
+		Expect((&CloudRestoreError{ExitCode: errorCodeOptionInvalid}).IsRetriable()).To(BeFalse())
+	})
+})

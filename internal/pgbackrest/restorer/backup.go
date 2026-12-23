@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cloudnative-pg/machinery/pkg/execlog"
 	"github.com/cloudnative-pg/machinery/pkg/log"
@@ -33,10 +34,14 @@ import (
 	pgbackrestCommand "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/command"
 )
 
+// defaultRetryDelay is the pause between two restore attempts
+const defaultRetryDelay = 10 * time.Second
+
 // Command represents a pgbackrest restore command
 type Command struct {
 	configuration   *pgbackrestApi.PgbackrestConfiguration
 	pgDataDirectory string
+	retryDelay      time.Duration
 }
 
 // NewRestoreCommand creates a new pgbackrest restore command
@@ -47,6 +52,7 @@ func NewRestoreCommand(
 	return &Command{
 		configuration:   configuration,
 		pgDataDirectory: pgDataDirectory,
+		retryDelay:      defaultRetryDelay,
 	}
 }
 
@@ -150,17 +156,7 @@ func (b *Command) Restore(
 		return err
 	}
 
-	log.Info("Starting pgbackrest restore", "options", options)
-
-	cmd := exec.Command("pgbackrest", options...) // #nosec G204
-	cmd.Env = env
-	err = execlog.RunStreaming(cmd, "pgbackrest restore")
-	if err != nil {
-		var exitError *exec.ExitError
-		if errors.As(err, &exitError) {
-			err = pgbackrestCommand.UnmarshalPgbackrestRestoreExitCode(ctx, exitError.ExitCode())
-		}
-
+	if err := b.runWithDeltaRetries(ctx, options, env); err != nil {
 		log.Error(err, "Can't restore backup")
 		return err
 	}
@@ -185,4 +181,51 @@ func (b *Command) Restore(
 	log.Info("Successfully overrode postgresql.auto.conf after restore", "path", autoConfPath)
 
 	return nil
+}
+
+// runWithDeltaRetries runs pgbackrest restore and, when it fails for a reason that may
+// be temporary, runs it again with --delta so that the files already restored are kept.
+// This only covers retries inside the current recovery job: CNPG empties PGDATA before
+// a new job starts.
+func (b *Command) runWithDeltaRetries(ctx context.Context, options []string, env []string) error {
+	contextLogger := log.FromContext(ctx)
+
+	retries := b.configuration.Restore.GetDeltaRetries()
+	// Without delta, pgBackRest refuses to restore into the files left by the failure
+	if slices.Contains(options, "--no-delta") {
+		retries = 0
+	}
+
+	for attempt := 0; ; attempt++ {
+		contextLogger.Info("Starting pgbackrest restore", "options", options, "attempt", attempt+1)
+
+		cmd := exec.Command("pgbackrest", options...) // #nosec G204
+		cmd.Env = env
+		err := execlog.RunStreaming(cmd, "pgbackrest restore")
+		if err == nil {
+			return nil
+		}
+
+		var exitError *exec.ExitError
+		if !errors.As(err, &exitError) {
+			return err
+		}
+
+		restoreError := &pgbackrestCommand.CloudRestoreError{ExitCode: exitError.ExitCode()}
+		if attempt >= retries || !restoreError.IsRetriable() {
+			return restoreError
+		}
+
+		contextLogger.Warning("pgbackrest restore failed, retrying with delta",
+			"error", restoreError.Error(), "retriesLeft", retries-attempt)
+		if !slices.Contains(options, "--delta") {
+			options = append(options, "--delta")
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(b.retryDelay):
+		}
+	}
 }

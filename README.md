@@ -359,6 +359,23 @@ spec:
 The same archive may be used for both transaction log archiving and
 restoring a cluster, or you can configure separate stores for these purposes.
 
+#### Restore retries
+
+When `pgbackrest restore` fails for a reason that may be temporary, such as a network
+error, the plugin runs it again with `--delta`, so that the files already restored are
+kept. Set the number of retries in the recovery `Archive` (2 by default, 0 disables
+them):
+
+```yaml
+spec:
+  configuration:
+    restore:
+      deltaRetries: 3
+```
+
+The retries happen within a single recovery job. If the job itself is restarted, CNPG
+empties the data directory and the restore starts over.
+
 ### Tuning WAL Restore
 
 While restoring, the plugin downloads WAL files ahead of the one PostgreSQL
