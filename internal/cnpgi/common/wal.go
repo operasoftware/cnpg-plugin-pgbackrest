@@ -141,9 +141,10 @@ func (w WALServiceImplementation) Archive(
 		return &wal.WALArchiveResult{}, nil
 	}
 
-	destination := destinationKey(&archive, configuration.Stanza)
+	stanza := archive.Spec.Configuration.EffectiveStanza(configuration.Stanza)
+	destination := destinationKey(&archive, stanza)
 	if !w.DestinationCheck.isVerified(destination) {
-		if err := w.checkDestination(ctx, arch, &archive, configuration.Stanza, envArchive); err != nil {
+		if err := w.checkDestination(ctx, arch, &archive, stanza, envArchive); err != nil {
 			return nil, err
 		}
 	}
@@ -422,7 +423,8 @@ func (w WALServiceImplementation) Status(
 		return nil, err
 	}
 
-	backupCatalog, err := pgbackrestCommand.GetBackupList(ctx, &archive.Spec.Configuration, configuration.Stanza, env)
+	backupCatalog, err := pgbackrestCommand.GetBackupList(
+		ctx, &archive.Spec.Configuration, archive.Spec.Configuration.EffectiveStanza(configuration.Stanza), env)
 	if err != nil {
 		return nil, err
 	}

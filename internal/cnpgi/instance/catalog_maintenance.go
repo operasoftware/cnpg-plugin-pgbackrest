@@ -332,18 +332,19 @@ func (c *CatalogMaintenanceRunnable) maintenance(
 		return fmt.Errorf("while setting backup cloud credentials: %w", err)
 	}
 
+	stanza := archive.Spec.Configuration.EffectiveStanza(configuration.Stanza)
 	catalogReadAt := time.Now()
-	backupList, err := pgbackrestCommand.GetBackupList(ctx, &archive.Spec.Configuration, configuration.Stanza, env)
+	backupList, err := pgbackrestCommand.GetBackupList(ctx, &archive.Spec.Configuration, stanza, env)
 	if err != nil {
 		return fmt.Errorf("while reading the backup list: %w", err)
 	}
 
-	if err := catalogUsable(backupList, configuration.Stanza, len(archive.Spec.Configuration.Repositories)); err != nil {
-		contextLogger.Warning("Skipping catalog maintenance", "reason", err.Error(), "stanza", configuration.Stanza)
+	if err := catalogUsable(backupList, stanza, len(archive.Spec.Configuration.Repositories)); err != nil {
+		contextLogger.Warning("Skipping catalog maintenance", "reason", err.Error(), "stanza", stanza)
 		return nil
 	}
 
-	current := newBackupResultMetadata(cluster.UID, configuration.Stanza, &archive.Spec.Configuration)
+	current := newBackupResultMetadata(cluster.UID, stanza, &archive.Spec.Configuration)
 	return deleteBackupsNotInCatalog(
 		ctx, c.Client, cluster, current, backupList.GetBackupIDs(), catalogReadAt)
 }

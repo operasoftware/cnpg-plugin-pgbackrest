@@ -408,6 +408,17 @@ type PgbackrestConfiguration struct {
 	CreateStanza StanzaCreatePolicy `json:"createStanza,omitempty"`
 }
 
+// EffectiveStanza returns the stanza this configuration reads from and writes to:
+// its own `stanza` when set, otherwise fallback (the Cluster's `stanza` plugin
+// parameter, or the cluster name). Every pgBackRest command has to agree on it,
+// or backups and WAL files end up in different stanzas.
+func (c *PgbackrestConfiguration) EffectiveStanza(fallback string) string {
+	if c.Stanza != "" {
+		return c.Stanza
+	}
+	return fallback
+}
+
 // GetCreateStanzaPolicy returns the configured stanza creation policy, defaulting to
 // OnFirstArchive when unset.
 func (c *PgbackrestConfiguration) GetCreateStanzaPolicy() StanzaCreatePolicy {
