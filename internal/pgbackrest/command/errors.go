@@ -19,45 +19,107 @@ package command
 import (
 	"context"
 	"fmt"
+	"slices"
 )
 
+// pgBackRest exit codes, see src/build/error/error.yaml in pgBackRest.
 const (
-	// TODO: Map pgbackrest error codes.
-	// Probably all codes are documented here:
-	// https://github.com/pgbackrest/pgbackrest/blob/c2f64bb03bdbb2ce883041118dbcfd79da3f1307/src/build/error/error.yaml
-
-	// Connectivity to csp was ok but operation still failed error code
-	// https://docs.pgbarman.org/release/3.10.0/barman-cloud-restore.1.html
-	operationErrorCode = 1
-
-	// Network related error
-	// https://docs.pgbarman.org/release/3.10.0/barman-cloud-restore.1.html
-	networkErrorCode = 2
-
-	// CLI related error
-	// https://docs.pgbarman.org/release/3.10.0/barman-cloud-restore.1.html
-	cliErrorCode = 3
-
-	// General barman cloud errors
-	// https://docs.pgbarman.org/release/3.10.0/barman-cloud-restore.1.html
-	generalErrorCode = 4
+	errorCodeOptionInvalid       = 31
+	errorCodeOptionInvalidValue  = 32
+	errorCodeOptionRequired      = 37
+	errorCodePgRunning           = 38
+	errorCodeProtocol            = 39
+	errorCodePathNotEmpty        = 40
+	errorCodeFileOpen            = 41
+	errorCodeFileRead            = 42
+	errorCodeParamRequired       = 43
+	errorCodeArchiveMismatch     = 44
+	errorCodeVersionNotSupported = 46
+	errorCodeCommandInvalid      = 48
+	errorCodeHostConnect         = 49
+	errorCodeLockAcquire         = 50
+	errorCodeBackupMismatch      = 51
+	errorCodeDbMismatch          = 58
+	errorCodeStop                = 62
+	errorCodeTerm                = 63
+	errorCodeFileWrite           = 64
+	errorCodeFeatureNotSupported = 67
+	errorCodeBackupSetInvalid    = 75
+	errorCodeTablespaceMap       = 76
+	errorCodeLinkMap             = 78
+	errorCodeArchiveTimeout      = 82
+	errorCodeCrypto              = 95
+	errorCodeParamInvalid        = 96
+	errorCodeRepoInvalid         = 103
 )
 
 // errorDescriptions are the human descriptions of the error codes
 var errorDescriptions = map[int]string{
-	operationErrorCode: "Operation error",
-	networkErrorCode:   "Network error",
-	cliErrorCode:       "CLI argument parsing error",
-	generalErrorCode:   "General error",
+	errorCodeOptionInvalid:       "Invalid option",
+	errorCodeOptionInvalidValue:  "Invalid option value",
+	errorCodeOptionRequired:      "Missing required option",
+	errorCodePgRunning:           "PostgreSQL is running",
+	errorCodeProtocol:            "Protocol error",
+	errorCodePathNotEmpty:        "Destination path is not empty",
+	errorCodeFileOpen:            "Unable to open file",
+	errorCodeFileRead:            "Unable to read file",
+	errorCodeParamRequired:       "Missing required parameter",
+	errorCodeArchiveMismatch:     "Archive does not match the database",
+	errorCodeVersionNotSupported: "PostgreSQL version not supported",
+	errorCodeCommandInvalid:      "Invalid command",
+	errorCodeHostConnect:         "Unable to connect to host",
+	errorCodeLockAcquire:         "Unable to acquire lock",
+	errorCodeBackupMismatch:      "Backup does not match the database",
+	errorCodeDbMismatch:          "Database mismatch",
+	errorCodeStop:                "Stop requested",
+	errorCodeTerm:                "Terminated",
+	errorCodeFileWrite:           "Unable to write file",
+	errorCodeFeatureNotSupported: "Feature not supported",
+	errorCodeBackupSetInvalid:    "Invalid backup set",
+	errorCodeTablespaceMap:       "Invalid tablespace mapping",
+	errorCodeLinkMap:             "Invalid link mapping",
+	errorCodeArchiveTimeout:      "Archive timeout",
+	errorCodeCrypto:              "Encryption error",
+	errorCodeParamInvalid:        "Invalid parameter",
+	errorCodeRepoInvalid:         "Invalid repository",
+}
+
+// argumentErrorCodes are returned when the command line itself is wrong
+var argumentErrorCodes = []int{
+	errorCodeOptionInvalid,
+	errorCodeOptionInvalidValue,
+	errorCodeOptionRequired,
+	errorCodeParamRequired,
+	errorCodeCommandInvalid,
+	errorCodeParamInvalid,
+}
+
+// permanentErrorCodes are failures that running the same command again cannot fix
+var permanentErrorCodes = []int{
+	errorCodePgRunning,
+	errorCodePathNotEmpty,
+	errorCodeArchiveMismatch,
+	errorCodeVersionNotSupported,
+	errorCodeBackupMismatch,
+	errorCodeDbMismatch,
+	errorCodeStop,
+	errorCodeTerm,
+	errorCodeFeatureNotSupported,
+	errorCodeBackupSetInvalid,
+	errorCodeTablespaceMap,
+	errorCodeLinkMap,
+	errorCodeRepoInvalid,
+}
+
+// IsInvalidArgumentExitCode returns true when pgbackrest rejected its command line
+func IsInvalidArgumentExitCode(exitCode int) bool {
+	return slices.Contains(argumentErrorCodes, exitCode)
 }
 
 // CloudRestoreError is raised when pgbackrest restore fails
 type CloudRestoreError struct {
 	// The exit code returned by pgbackrest
 	ExitCode int
-
-	// This is true when pgbackrest can return significant error codes
-	HasRestoreErrorCodes bool
 }
 
 // Error implements the error interface
@@ -70,10 +132,10 @@ func (err *CloudRestoreError) Error() string {
 	return fmt.Sprintf("%s (exit code %v)", msg, err.ExitCode)
 }
 
-// IsRetriable returns true whether the error is temporary, and
-// it could be a good idea to retry the restore later
+// IsRetriable returns true whether the error may be temporary, and
+// it could be a good idea to retry the restore
 func (err *CloudRestoreError) IsRetriable() bool {
-	return (err.ExitCode == networkErrorCode || err.ExitCode == generalErrorCode) && err.HasRestoreErrorCodes
+	return !IsInvalidArgumentExitCode(err.ExitCode) && !slices.Contains(permanentErrorCodes, err.ExitCode)
 }
 
 // UnmarshalPgbackrestRestoreExitCode returns the correct error
@@ -83,8 +145,5 @@ func UnmarshalPgbackrestRestoreExitCode(_ context.Context, exitCode int) error {
 		return nil
 	}
 
-	return &CloudRestoreError{
-		ExitCode:             exitCode,
-		HasRestoreErrorCodes: true,
-	}
+	return &CloudRestoreError{ExitCode: exitCode}
 }
