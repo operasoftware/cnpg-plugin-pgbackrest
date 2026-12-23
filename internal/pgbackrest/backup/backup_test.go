@@ -18,6 +18,7 @@ limitations under the License.
 package backup
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -143,5 +144,28 @@ var _ = Describe("GetPgbackrestBackupOptions", func() {
 			To(
 				ContainSubstring(" --repo1-retention-history 9"),
 			)
+	})
+})
+
+var _ = Describe("Backup compression", func() {
+	configuration := &pgbackrestApi.PgbackrestConfiguration{Compression: pgbackrestApi.CompressionTypeZstd}
+
+	options := func(ctx context.Context, parameters map[string]string) string {
+		backupConfig := cnpgApiV1.BackupPluginConfiguration{Name: metadata.PluginName, Parameters: parameters}
+		result, err := NewBackupCommand(configuration, &backupConfig, "/pg/data").
+			GetPgbackrestBackupOptions(ctx, "test-backup", "cluster-name")
+		Expect(err).ToNot(HaveOccurred())
+		return strings.Join(result, " ")
+	}
+
+	It("applies without a data section", func(ctx SpecContext) {
+		Expect(options(ctx, nil)).To(ContainSubstring("--compress-type zst"))
+	})
+
+	It("gives way to the compress-type backup parameter", func(ctx SpecContext) {
+		result := options(ctx, map[string]string{"compress-type": "lz4"})
+
+		Expect(result).To(ContainSubstring("--compress-type=lz4"))
+		Expect(result).ToNot(ContainSubstring("--compress-type zst"))
 	})
 })

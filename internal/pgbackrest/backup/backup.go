@@ -59,15 +59,18 @@ func NewBackupCommand(
 func (b *Command) GetDataConfiguration(
 	options []string,
 ) ([]string, error) {
-	if b.configuration.Data == nil {
-		return options, nil
-	}
-
-	if len(b.configuration.Compression) != 0 {
+	// Compression is a top-level setting, so it applies with or without a `data`
+	// section. A `compress-type` backup parameter takes precedence: pgBackRest
+	// rejects an option given twice.
+	if len(b.configuration.Compression) != 0 && !b.hasParameter("compress-type") {
 		options = append(
 			options,
 			"--compress-type",
 			string(b.configuration.Compression))
+	}
+
+	if b.configuration.Data == nil {
+		return options, nil
 	}
 
 	// TODO: Add per-repo options
@@ -89,6 +92,15 @@ func (b *Command) GetDataConfiguration(
 	}
 
 	return b.configuration.Data.AppendAdditionalBackupCommandArgs(options), nil
+}
+
+// hasParameter reports whether the Backup resource sets the given pgBackRest option
+func (b *Command) hasParameter(name string) bool {
+	if b.backupConfig == nil {
+		return false
+	}
+	_, found := b.backupConfig.Parameters[name]
+	return found
 }
 
 // GetPgbackrestBackupOptions extract the list of command line options to be used with
