@@ -222,6 +222,9 @@ pgBackRest catalog anymore. The period is set by
 `instanceSidecarConfiguration.catalogMaintenanceIntervalSeconds` (default `1800`; `0`
 disables the cleanup, otherwise at least `60`).
 
+The stanza is the `stanza` of the `Archive` when it is set, otherwise the `stanza`
+parameter of the plugin in the `Cluster`, otherwise the cluster name.
+
 The plugin only performs the cleanup when the configuration is considered safe: the stanza
 matches and all repositories are reported as readable.
 
