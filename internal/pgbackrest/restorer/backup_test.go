@@ -17,11 +17,16 @@ limitations under the License.
 package restorer
 
 import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	pgbackrestApi "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/api"
+	"k8s.io/utils/ptr"
 )
 
 var _ = Describe("GetPgbackrestRestoreOptions", func() {
@@ -59,6 +64,7 @@ var _ = Describe("GetPgbackrestRestoreOptions", func() {
 					ContainSubstring("--log-level-console off"),
 					ContainSubstring("--stanza %s", stanza),
 					ContainSubstring("restore --set %s", backupName),
+					ContainSubstring("--type=preserve"),
 				),
 			)
 	})
@@ -93,5 +99,96 @@ var _ = Describe("GetPgbackrestRestoreOptions", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(strings.Join(options, " ")).
 			To(ContainSubstring("--process-max 4"))
+	})
+})
+
+var _ = Describe("Restore recovery type", func() {
+	It("leaves the recovery options chosen by the user in charge", func(ctx SpecContext) {
+		command := NewRestoreCommand(&pgbackrestApi.PgbackrestConfiguration{
+			Restore: &pgbackrestApi.DataRestoreConfiguration{
+				AdditionalCommandArgs: []string{"--target-timeline=2"},
+			},
+		}, "/pg/data")
+
+		options, err := command.GetPgbackrestRestoreOptions(ctx, "test-backup", "cluster-name")
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(options).ToNot(ContainElement("--type=preserve"))
+	})
+})
+
+var _ = Describe("Restore with delta retries", func() {
+	var pgData, calls string
+
+	// fakePgbackrest logs each call and fails with exitCode the first `failures` times
+	fakePgbackrest := func(failures, exitCode int) {
+		binDir := GinkgoT().TempDir()
+		calls = filepath.Join(binDir, "calls")
+		script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> %q\n[ $(wc -l < %q) -gt %d ] || exit %d\n",
+			calls, calls, failures, exitCode)
+		Expect(os.WriteFile(filepath.Join(binDir, "pgbackrest"), []byte(script), 0o700)).To(Succeed()) // #nosec G306
+		GinkgoT().Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+
+	recordedCalls := func() []string {
+		content, err := os.ReadFile(calls) // #nosec G304
+		Expect(err).ToNot(HaveOccurred())
+		return strings.Split(strings.TrimSpace(string(content)), "\n")
+	}
+
+	restore := func(ctx context.Context, restoreConfig *pgbackrestApi.DataRestoreConfiguration) error {
+		command := NewRestoreCommand(&pgbackrestApi.PgbackrestConfiguration{Restore: restoreConfig}, pgData)
+		command.retryDelay = 0
+		return command.Restore(ctx, "test-backup", "cluster-name", os.Environ())
+	}
+
+	BeforeEach(func() {
+		pgData = GinkgoT().TempDir()
+	})
+
+	It("retries with delta after a temporary failure", func(ctx SpecContext) {
+		fakePgbackrest(1, 42)
+
+		Expect(restore(ctx, nil)).To(Succeed())
+
+		Expect(recordedCalls()).To(HaveLen(2))
+		Expect(recordedCalls()[0]).ToNot(ContainSubstring("--delta"))
+		Expect(recordedCalls()[1]).To(ContainSubstring("--delta"))
+	})
+
+	It("gives up after the configured number of retries", func(ctx SpecContext) {
+		fakePgbackrest(10, 42)
+
+		Expect(restore(ctx, nil)).To(MatchError(ContainSubstring("exit code 42")))
+
+		Expect(recordedCalls()).To(HaveLen(1 + pgbackrestApi.DefaultDeltaRetries))
+	})
+
+	It("does not retry an invalid command line", func(ctx SpecContext) {
+		fakePgbackrest(10, 31)
+
+		Expect(restore(ctx, nil)).To(MatchError(ContainSubstring("Invalid option")))
+
+		Expect(recordedCalls()).To(HaveLen(1))
+	})
+
+	It("does not retry when retries are disabled", func(ctx SpecContext) {
+		fakePgbackrest(10, 42)
+
+		Expect(restore(ctx, &pgbackrestApi.DataRestoreConfiguration{DeltaRetries: ptr.To(int32(0))})).ToNot(Succeed())
+
+		Expect(recordedCalls()).To(HaveLen(1))
+	})
+
+	It("replaces a read-only postgresql.auto.conf", func(ctx SpecContext) {
+		fakePgbackrest(0, 0)
+		autoConf := filepath.Join(pgData, "postgresql.auto.conf")
+		Expect(os.WriteFile(autoConf, []byte("work_mem = '1MB'\n"), 0o400)).To(Succeed())
+
+		Expect(restore(ctx, nil)).To(Succeed())
+
+		content, err := os.ReadFile(autoConf) // #nosec G304
+		Expect(err).ToNot(HaveOccurred())
+		Expect(string(content)).ToNot(ContainSubstring("work_mem"))
 	})
 })

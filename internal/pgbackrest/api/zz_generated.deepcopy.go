@@ -64,6 +64,11 @@ func (in *DataRestoreConfiguration) DeepCopyInto(out *DataRestoreConfiguration) 
 		*out = new(int32)
 		**out = **in
 	}
+	if in.DeltaRetries != nil {
+		in, out := &in.DeltaRetries, &out.DeltaRetries
+		*out = new(int32)
+		**out = **in
+	}
 	if in.AdditionalCommandArgs != nil {
 		in, out := &in.AdditionalCommandArgs, &out.AdditionalCommandArgs
 		*out = make([]string, len(*in))

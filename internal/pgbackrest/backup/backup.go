@@ -268,8 +268,8 @@ func (b *Command) Take(
 	// TODO: Should tmpdir be handled differently in pgbackrest?
 	cmd.Env = append(cmd.Env, "TMPDIR="+backupTemporaryDirectory)
 	if err := execlog.RunStreaming(cmd, "pgbackrest backup"); err != nil {
-		const badArgumentsErrorCode = "3"
-		if err.Error() == badArgumentsErrorCode {
+		var exitError *exec.ExitError
+		if errors.As(err, &exitError) && pgbackrestCommand.IsInvalidArgumentExitCode(exitError.ExitCode()) {
 			descriptiveError := errors.New("invalid arguments for pgbackrest backup. " +
 				"Ensure that the additionalCommandArgs field is correctly populated")
 			log.Error(descriptiveError, "error while executing pgbackrest backup",

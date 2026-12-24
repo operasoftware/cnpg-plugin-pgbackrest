@@ -339,6 +339,14 @@ spec:
                         items:
                           type: string
                         type: array
+                      deltaRetries:
+                        description: |-
+                          The number of times a failed restore is run again with `--delta`, which keeps
+                          the files already restored. It applies within a single recovery job. Defaults
+                          to 2; 0 disables the retries.
+                        format: int32
+                        minimum: 0
+                        type: integer
                       jobs:
                         description: The number of parallel jobs to be used to download
                           the main backup.
