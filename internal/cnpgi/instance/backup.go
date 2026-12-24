@@ -147,6 +147,10 @@ func (b BackupServiceImplementation) Backup(
 		return nil, err
 	}
 
+	if len(executedBackupInfo.Backups) == 0 {
+		return nil, fmt.Errorf("backup %q is missing from the pgbackrest catalog", backupName)
+	}
+
 	contextLogger.Info("Backup completed", "backup", executedBackupInfo.Backups[0].ID)
 	return &backup.BackupResult{
 		BackupId:   executedBackupInfo.Backups[0].ID,
