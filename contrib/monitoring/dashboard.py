@@ -13,6 +13,12 @@ def metric(name, **labels):
     ) + "}"
 
 
+def latest_exporter(expression, source):
+    timestamp = metric("collection_timestamp_seconds", source=source)
+    current = "topk by (namespace, cluster) (1, " + timestamp + ")"
+    return "(" + expression + " and on (namespace, cluster, instance) " + current + ")"
+
+
 def query(expression, ref="A", *, instant=False, format=None, legend=None):
     target = {"refId": ref, "expr": expression, "instant": instant, "range": not instant}
     if format:
@@ -40,7 +46,7 @@ def stat(id, title, position, expression, unit, *, description="", thresholds=()
         ]}
     return panel(id, title, "stat", position, [query(expression, instant=True)],
                  fields={"defaults": fields, "overrides": []}, description=description,
-                 options={"textMode": "value", "graphMode": "none", "colorMode": "value",
+                 options={"textMode": "value", "graphMode": "none", "colorMode": "value" if thresholds else "none",
                           "reduceOptions": {"calcs": ["lastNotNull"]}})
 
 
@@ -69,18 +75,21 @@ def runs_table():
         ("E", "Primary data", "source_bytes", "primary"),
         ("F", "Standby data", "source_bytes", "standby"),
     ]
-    targets = [query("1000 * " + metric("backup_run_requested_timestamp_seconds"),
+    targets = [query("1000 * " + latest_exporter(metric("backup_run_requested_timestamp_seconds"), "cnpg"),
                      instant=True, format="table")]
     for ref, _, name, role in labels:
         source = metric("backup_run_" + name, source_role=role) if role else metric("backup_run_" + name)
-        targets.append(query("max by (backup) (" + source + ")", ref, instant=True, format="table"))
+        targets.append(query("max by (backup) (" + latest_exporter(source, "cnpg") + ")",
+                             ref, instant=True, format="table"))
     fields = {
         "defaults": {"noValue": "—", "custom": {"align": "auto", "cellOptions": {"type": "auto"}}},
         "overrides": [
             field_override("Requested", unit="dateTimeAsLocal", **{"custom.width": 190}),
             field_override("Backup", **{"custom.width": 245}),
-            field_override("Duration", unit="s"),
+            field_override("Duration", unit="s", **{"custom.width": 85}),
+            field_override("Type", **{"custom.width": 67}),
             field_override("Status", **{
+                "custom.width": 100,
                 "custom.cellOptions": {"type": "color-text"},
                 "mappings": [{"type": "value", "options": {
                     "completed": {"text": "Completed", "color": "green"},
@@ -91,7 +100,7 @@ def runs_table():
                     "walArchivingFailing": {"text": "WAL error", "color": "red"},
                 }}],
             }),
-            *[field_override(name, unit="bytes") for _, name, _, _ in labels[1:]],
+            *[field_override(name, unit="bytes", **{"custom.width": 113}) for _, name, _, _ in labels[1:]],
         ],
     }
     columns = {
@@ -115,25 +124,28 @@ def runs_table():
 
 
 def dashboard(uid, title, datasource, namespace, cluster):
-    active = 'sum(pgbackrest_backup_runs{namespace="$namespace",cluster="$cluster",phase=~"pending|started|running"})'
+    active = "sum(" + latest_exporter(
+        'pgbackrest_backup_runs{namespace="$namespace",cluster="$cluster",phase=~"pending|started|running"}',
+        "cnpg",
+    ) + ")"
     resources = '{namespace="$namespace",pod=~"${cluster:regex}-[0-9]+",container=~"postgres|plugin-pgbackrest"}'
     read_source = []
     for role in ("primary", "standby"):
-        series = "sum(" + metric("backup_run_source_bytes", source_role=role) + ")"
+        series = "sum(" + latest_exporter(metric("backup_run_source_bytes", source_role=role), "cnpg") + ")"
         read_source.append(query(series, role[0].upper(), legend=role.title()))
 
     panels = [
         stat(1, "Active backups", (0, 0, 5, 4), active, "short"),
-        stat(2, "Latest full backup", (5, 0, 5, 4),
-             '1000 * (' + metric("backup_last_success_timestamp_seconds", type="full") + ')',
+        stat(2, "Last full", (5, 0, 5, 4),
+             "1000 * " + latest_exporter(metric("backup_last_success_timestamp_seconds", type="full"), "azure"),
              "dateTimeAsLocal"),
-        stat(3, "Latest archived WAL age", (10, 0, 5, 4),
-             "time() - (" + metric("latest_wal_blob_timestamp_seconds") + " > 0)", "s",
+        stat(3, "WAL archive age", (10, 0, 5, 4),
+             "time() - (" + latest_exporter(metric("latest_wal_blob_timestamp_seconds"), "azure") + " > 0)", "s",
              description="Age of the newest archived WAL segment in object storage. "
                          "PostgreSQL only generates new archive work when WAL advances.",
              thresholds=((None, "green"), (600, "orange"), (3600, "red"))),
-        stat(4, "Repository size", (15, 0, 5, 4), "sum(" + metric("repository_bytes") + ")", "bytes"),
-        stat(5, "Archive health", (20, 0, 4, 4), metric("wal_archiver_healthy"), "short",
+        stat(4, "Repository size", (15, 0, 5, 4), "sum(" + latest_exporter(metric("repository_bytes"), "azure") + ")", "bytes"),
+        stat(5, "WAL status", (20, 0, 4, 4), latest_exporter(metric("wal_archiver_healthy"), "cnpg"), "short",
              description="1 means CloudNativePG reports continuous archiving as healthy.",
              thresholds=((None, "red"), (1, "green"))),
         runs_table(),
@@ -141,8 +153,8 @@ def dashboard(uid, title, datasource, namespace, cluster):
               "Totals by role for the visible window of recent runs with source measurements. "
               "The run table shows the exact split per backup."),
         graph(12, "Upload rate", (12, 14, 12, 7), [
-            query("clamp_min(deriv(" + metric("repository_bytes", kind="backup") + "[5m]), 0)",
-                  legend="Committed data"),
+            query(latest_exporter("clamp_min(deriv(" + metric("repository_bytes", kind="backup") +
+                                  "[5m]), 0)", "azure"), legend="Committed data"),
         ], "Bps", "Five-minute estimate from committed objects. In-flight multipart uploads are omitted."),
         graph(13, "CPU by pod and container", (0, 21, 12, 7), [
             query(f"sum by (pod, container) (rate(container_cpu_usage_seconds_total{resources}[2m]))",
@@ -157,7 +169,7 @@ def dashboard(uid, title, datasource, namespace, cluster):
                   legend="{{pod}} / {{container}}"),
         ], "Bps", "Container filesystem I/O. Includes reads outside the logical backup copies."),
         graph(16, "Stored backups and WAL", (12, 28, 12, 7), [
-            query(metric("repository_bytes"), legend="{{kind}}"),
+            query(latest_exporter(metric("repository_bytes"), "azure"), legend="{{kind}}"),
         ], "bytes", "Committed objects in the repository, separated by base backups and WAL."),
     ]
 
