@@ -183,7 +183,19 @@ func (b BackupServiceImplementation) Backup(
 		return nil, err
 	}
 
-	contextLogger.Info("Backup completed", "backup", executedBackupInfo.Backups[0].ID)
+	completed := executedBackupInfo.Backups[0]
+	metadata := newBackupResultMetadata(
+		configuration.Cluster.UID, configuration.Stanza, &archive.Spec.Configuration).toMap()
+
+	sourceBytes, err := backupCmd.SourceBytes(ctx, configuration.Stanza, completed, env)
+	if err != nil {
+		contextLogger.Info("Backup source byte accounting unavailable", "backup", completed.ID, "error", err.Error())
+	} else {
+		metadata["sourcePrimaryBytes"] = strconv.FormatUint(sourceBytes.Primary, 10)
+		metadata["sourceStandbyBytes"] = strconv.FormatUint(sourceBytes.Standby, 10)
+	}
+
+	contextLogger.Info("Backup completed", "backup", completed.ID)
 	return &backup.BackupResult{
 		BackupId:   executedBackupInfo.Backups[0].ID,
 		BackupName: executedBackupInfo.Backups[0].Annotations[catalog.BackupNameAnnotation],
@@ -195,8 +207,7 @@ func (b BackupServiceImplementation) Backup(
 		EndLsn:     executedBackupInfo.Backups[0].LSN.Stop,
 		InstanceId: b.InstanceName,
 		Online:     true,
-		Metadata: newBackupResultMetadata(
-			configuration.Cluster.UID, configuration.Stanza, &archive.Spec.Configuration).toMap(),
+		Metadata:   metadata,
 	}, nil
 }
 
