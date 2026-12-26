@@ -78,7 +78,7 @@ def runs_table():
         "defaults": {"noValue": "—", "custom": {"align": "auto", "cellOptions": {"type": "auto"}}},
         "overrides": [
             field_override("Requested", unit="dateTimeAsLocal", **{"custom.width": 190}),
-            field_override("Backup", **{"custom.width": 280}),
+            field_override("Backup", **{"custom.width": 245}),
             field_override("Duration", unit="s"),
             field_override("Status", **{
                 "custom.cellOptions": {"type": "color-text"},
@@ -94,9 +94,11 @@ def runs_table():
             *[field_override(name, unit="bytes") for _, name, _, _ in labels[1:]],
         ],
     }
-    columns = {"Value #A": "Requested", "backup": "Backup", "phase": "Status",
-               "type": "Type", "source_role": "Source", "pod": "Instance",
-               **{f"Value #{ref}": label for ref, label, _, _ in labels}}
+    columns = {
+        "backup": "Backup", "phase": "Status", "type": "Type", "Value #B": "Duration",
+        "Value #E": "Primary data", "Value #F": "Standby data", "Value #D": "Uploaded",
+        "Value #A": "Requested", "Value #C": "Logical data", "source_role": "Source", "pod": "Instance",
+    }
     table = panel(10, "Backup runs", "table", (0, 4, 24, 10), targets, fields=fields,
                   options={"showHeader": True, "cellHeight": "sm",
                            "sortBy": [{"displayName": "Requested", "desc": True}]},
@@ -135,7 +137,7 @@ def dashboard(uid, title, datasource, namespace, cluster):
              description="1 means CloudNativePG reports continuous archiving as healthy.",
              thresholds=((None, "red"), (1, "green"))),
         runs_table(),
-        graph(11, "Logical bytes backed up by role", (0, 14, 12, 7), read_source, "bytes",
+        graph(11, "Recent backup bytes by source", (0, 14, 12, 7), read_source, "bytes",
               "Totals by role for the visible window of recent runs with source measurements. "
               "The run table shows the exact split per backup."),
         graph(12, "Upload rate", (12, 14, 12, 7), [
@@ -158,6 +160,11 @@ def dashboard(uid, title, datasource, namespace, cluster):
             query(metric("repository_bytes"), legend="{{kind}}"),
         ], "bytes", "Committed objects in the repository, separated by base backups and WAL."),
     ]
+
+    panels[4]["fieldConfig"]["defaults"]["mappings"] = [{"type": "value", "options": {
+        "1": {"text": "Healthy", "color": "green"},
+        "0": {"text": "Check WAL", "color": "red"},
+    }}]
 
     def variable(name, label, expression, selected):
         return {"name": name, "label": label, "type": "query", "datasource": PROMETHEUS,
