@@ -44,5 +44,7 @@ catalog's logical delta. They exclude compression and vary independently of the
 amount read from the physical disk. They can therefore be compared with cAdvisor
 I/O and Azure bytes without treating these measurements as interchangeable.
 
-Source metrics are absent if backup statistics are unavailable. Backups taken
-by older plugin versions continue to appear as runs in the table.
+For a completed backup explicitly targeted at the primary, the exporter can
+also use the matching catalog's logical delta when the plugin does not report
+source metrics. Backups without reliable source statistics still appear in the
+run table.

@@ -78,7 +78,9 @@ def run_metrics(backup, catalog):
     start = epoch(status.get("startedAt"))
     stop = epoch(status.get("stoppedAt"))
     label = status.get("backupId") or ""
-    run = match_catalog(catalog, label, kind, requested, stop)
+    if not label and status.get("backupName") in catalog:
+        label = status["backupName"]
+    run = match_catalog(catalog, label, kind, requested, stop) if phase == "completed" else None
     if run:
         start = run["backup-timestamp-start"]
         stop = run["backup-timestamp-stop"]
@@ -105,10 +107,16 @@ def run_metrics(backup, catalog):
         ]:
             if key in run:
                 metrics.append(metric(f"backup_run_{field}_bytes", run[key], backup=backup_name))
-    for role, key in [("primary", "sourcePrimaryBytes"), ("standby", "sourceStandbyBytes")]:
-        value = plugin_data.get(key, "")
-        if value.isdigit():
-            metrics.append(metric("backup_run_source_bytes", value, backup=backup_name, source_role=role))
+    measured_sources = {
+        role: int(plugin_data[key])
+        for role, key in [("primary", "sourcePrimaryBytes"), ("standby", "sourceStandbyBytes")]
+        if plugin_data.get(key, "").isdigit()
+    }
+    if not measured_sources and run and spec.get("target") == "primary":
+        if "backup-info-size-delta" in run:
+            measured_sources = {"primary": run["backup-info-size-delta"], "standby": 0}
+    for role, value in measured_sources.items():
+        metrics.append(metric("backup_run_source_bytes", value, backup=backup_name, source_role=role))
     return metrics
 
 
