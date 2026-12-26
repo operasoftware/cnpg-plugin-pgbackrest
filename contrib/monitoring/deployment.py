@@ -12,6 +12,7 @@ def resources(args):
     name = args.name
     labels = {"app.kubernetes.io/name": name}
     metadata = {"name": name, "namespace": args.namespace, "labels": labels}
+    metrics_labels = {**labels, "pgbackrest.io/metrics-service": "true"}
     exporter = Path(__file__).with_name("exporter.py").read_text()
     checksum = hashlib.sha256(exporter.encode()).hexdigest()
 
@@ -63,11 +64,17 @@ def resources(args):
                 "volumes": volumes,
             }},
         }),
-        resource("v1", "Service",
-                 spec={"selector": labels, "ports": [{"name": "metrics", "port": 9788, "targetPort": "metrics"}]}),
+        {
+            **resource("v1", "Service", spec={"selector": labels, "ports": [
+                {"name": "metrics", "port": 9788, "targetPort": "metrics"},
+            ]}),
+            # Kubelet exports Service names as environment variables. Names
+            # starting with pgbackrest would look like pgBackRest options.
+            "metadata": {**metadata, "name": f"postgres-{name}", "labels": metrics_labels},
+        },
         {
             **resource("monitoring.coreos.com/v1", "ServiceMonitor", spec={
-                "selector": {"matchLabels": labels},
+                "selector": {"matchLabels": metrics_labels},
                 "endpoints": [{"port": "metrics", "path": "/metrics", "interval": "30s",
                                "scrapeTimeout": "8s", "honorLabels": True}],
             }),

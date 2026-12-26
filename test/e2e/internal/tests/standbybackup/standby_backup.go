@@ -20,6 +20,7 @@ package standbybackup
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	v1 "github.com/cloudnative-pg/api/pkg/api/v1"
@@ -73,6 +74,12 @@ var _ = Describe("Backup from a standby", func() {
 					"backup error: %q", backup.Status.Error)
 			}).Within(3 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
 			Expect(backup.Status.InstanceID).NotTo(BeNil())
+			primaryBytes, err := strconv.ParseUint(backup.Status.PluginMetadata["sourcePrimaryBytes"], 10, 64)
+			Expect(err).NotTo(HaveOccurred())
+			standbyBytes, err := strconv.ParseUint(backup.Status.PluginMetadata["sourceStandbyBytes"], 10, 64)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(primaryBytes).To(BeNumerically(">", 0))
+			Expect(standbyBytes).To(BeNumerically(">", primaryBytes))
 
 			return backup.Status.InstanceID.PodName
 		}
