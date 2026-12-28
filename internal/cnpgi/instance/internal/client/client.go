@@ -107,7 +107,8 @@ func (e *ExtendedClient) getCachedObject(
 		// https://github.com/kubernetes-sigs/controller-runtime/blob/
 		// 717b32aede14c921d239cf1b974a11e718949865/pkg/cache/internal/cache_reader.go#L92
 		outVal := reflect.ValueOf(obj)
-		objVal := reflect.ValueOf(cacheEntry.entry)
+		// A deep copy: maps in the cached object must not be shared with callers.
+		objVal := reflect.ValueOf(cacheEntry.entry.DeepCopyObject())
 		if !objVal.Type().AssignableTo(outVal.Type()) {
 			return fmt.Errorf("cache had type %s, but %s was asked for", objVal.Type(), outVal.Type())
 		}

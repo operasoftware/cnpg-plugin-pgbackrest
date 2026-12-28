@@ -422,15 +422,16 @@ spec:
                   catalogMaintenanceIntervalSeconds:
                     default: 1800
                     description: |-
-                      The catalogMaintenanceIntervalSeconds defines how often
-                      the Backup objects of the cluster are compared with the
-                      pgBackRest catalog and deleted if not present in the
-                      catalog anymore. 0 disables the maintenance.
+                      The catalogMaintenanceIntervalSeconds defines how often the primary
+                      reads the pgBackRest catalog to refresh the recovery window in the
+                      status and to delete the Backup objects of the cluster that are not
+                      in the catalog anymore. 0 disables only the deletion of Backup
+                      objects; the recovery window keeps being refreshed.
                     format: int32
                     type: integer
                     x-kubernetes-validations:
-                    - message: catalogMaintenanceIntervalSeconds must be 0 (disabled)
-                        or at least 60
+                    - message: catalogMaintenanceIntervalSeconds must be 0 (no deletion
+                        of Backup objects) or at least 60
                       rule: self == 0 || self >= 60
                   env:
                     description: The environment to be explicitly passed to the sidecar
@@ -848,6 +849,80 @@ spec:
             type: object
           status:
             description: ArchiveStatus defines the observed state of Archive.
+            properties:
+              stanzaRecoveryWindow:
+                additionalProperties:
+                  description: RecoveryWindow describes what the pgBackRest catalog
+                    of a stanza holds.
+                  properties:
+                    firstRecoverabilityPoint:
+                      description: The oldest point in time the stanza can be recovered
+                        to
+                      format: date-time
+                      type: string
+                    lastFailedBackupTime:
+                      description: |-
+                        The time of the last failed backup request: set when a backup fails at any step after
+                        the Archive was read (stanza creation, the backup itself, reading the result); never cleared
+                      format: date-time
+                      type: string
+                    lastFullCatalogReadTime:
+                      description: The last time every repository of the stanza was
+                        read completely
+                      format: date-time
+                      type: string
+                    lastPartialCatalogReadTime:
+                      description: The last time only some repositories of the stanza
+                        could be read
+                      format: date-time
+                      type: string
+                    lastSuccessfulBackupTime:
+                      description: The end time of the last successful backup
+                      format: date-time
+                      type: string
+                    repositories:
+                      description: The set of repositories the window was read from;
+                        a window of another set is not reported
+                      type: string
+                    repositoryBackups:
+                      description: The last successful backup of every type in each
+                        repository that was read, by repository number
+                      items:
+                        description: RepositoryBackups is the last successful backup
+                          of every type in one repository.
+                        properties:
+                          lastDiffBackupTime:
+                            description: The end time of the last successful differential
+                              backup
+                            format: date-time
+                            type: string
+                          lastFullBackupTime:
+                            description: The end time of the last successful full
+                              backup
+                            format: date-time
+                            type: string
+                          lastIncrBackupTime:
+                            description: The end time of the last successful incremental
+                              backup
+                            format: date-time
+                            type: string
+                          repo:
+                            description: The number of the repository in the pgBackRest
+                              configuration, starting at 1
+                            format: int32
+                            minimum: 1
+                            type: integer
+                        required:
+                        - repo
+                        type: object
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - repo
+                      x-kubernetes-list-type: map
+                  type: object
+                description: The recovery window of every stanza, keyed by stanza
+                  name
+                type: object
             type: object
         required:
         - metadata

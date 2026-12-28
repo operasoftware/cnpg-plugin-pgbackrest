@@ -20,14 +20,18 @@ package instance
 import (
 	"context"
 	"errors"
+	"reflect"
 	"time"
 
 	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
 	cnpgutils "github.com/cloudnative-pg/cloudnative-pg/pkg/utils"
+	machineryapi "github.com/cloudnative-pg/machinery/pkg/api"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -39,6 +43,7 @@ import (
 	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/cnpgi/metadata"
 	pgbackrestApi "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/api"
 	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/catalog"
+	pgbackrestCommand "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/command"
 )
 
 const (
@@ -53,7 +58,10 @@ var (
 			{EndpointURL: "https://s3.example.com", Bucket: "bucket", DestinationPath: "/cluster-example"},
 		},
 	}
-	testLocation = newBackupResultMetadata(testClusterUID, testStanza, &testConfiguration)
+	testLocation        = newBackupResultMetadata(testClusterUID, testStanza, &testConfiguration)
+	testRepositoriesKey = newRepositorySet(&testConfiguration).key
+	// testRepositoryBackups is the per-repository list of a window read from testConfiguration.
+	testRepositoryBackups = []pgbackrestv1.RepositoryBackups{{Repo: 1}}
 )
 
 func newTestCluster() *cnpgv1.Cluster {
@@ -590,114 +598,83 @@ var _ = Describe("maintenanceInterval", func() {
 	})
 })
 
-var _ = Describe("CatalogMaintenanceRunnable.cycle", func() {
-	const podName = "cluster-example-1"
+var _ = Describe("windowRead", func() {
+	It("is false without an entry for the stanza", func() {
+		Expect(windowRead(&pgbackrestv1.Archive{}, testStanza, time.Now())).To(BeFalse())
+	})
 
-	newRunnable := func(cli client.Client) *CatalogMaintenanceRunnable {
-		return &CatalogMaintenanceRunnable{
-			Client:         cli,
-			ClusterKey:     types.NamespacedName{Namespace: testNamespace, Name: "cluster-example"},
-			CurrentPodName: podName,
+	It("is false for an entry created by a failed backup only", func() {
+		archive := newTestArchive(nil)
+		archive.Status.StanzaRecoveryWindow = map[string]pgbackrestv1.RecoveryWindow{
+			testStanza: {LastFailedBackupTime: &metav1.Time{Time: time.Now()}},
 		}
-	}
-
-	It("returns an error when the cluster does not exist", func(ctx SpecContext) {
-		cli := fake.NewClientBuilder().WithScheme(scheme).Build()
-
-		period, err := newRunnable(cli).cycle(ctx)
-
-		Expect(err).To(HaveOccurred())
-		Expect(period).To(BeZero())
+		Expect(windowRead(archive, testStanza, time.Now())).To(BeFalse())
 	})
 
-	It("skips the cycle when the plugin is not enabled on the cluster", func(ctx SpecContext) {
-		cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(newTestCluster()).Build()
-
-		period, err := newRunnable(cli).cycle(ctx)
-
-		Expect(err).NotTo(HaveOccurred())
-		Expect(period).To(BeZero())
+	It("is true once a full or a partial read is recorded", func() {
+		now := metav1.Now()
+		full := newTestArchive(nil)
+		full.Status.StanzaRecoveryWindow = map[string]pgbackrestv1.RecoveryWindow{
+			testStanza: {LastFullCatalogReadTime: &now, Repositories: testRepositoriesKey, RepositoryBackups: testRepositoryBackups},
+		}
+		partial := newTestArchive(nil)
+		partial.Status.StanzaRecoveryWindow = map[string]pgbackrestv1.RecoveryWindow{
+			testStanza: {LastPartialCatalogReadTime: &now, Repositories: testRepositoriesKey, RepositoryBackups: testRepositoryBackups},
+		}
+		Expect(windowRead(full, testStanza, time.Now())).To(BeTrue())
+		Expect(windowRead(partial, testStanza, time.Now())).To(BeTrue())
 	})
 
-	It("returns an error when the archive name is missing", func(ctx SpecContext) {
-		cli := fake.NewClientBuilder().WithScheme(scheme).
-			WithObjects(newTestClusterWithPlugin("", podName)).Build()
-
-		_, err := newRunnable(cli).cycle(ctx)
-
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("pgbackrestObjectName"))
+	It("looks at the entry of its own stanza", func() {
+		now := metav1.Now()
+		archive := newTestArchive(nil)
+		archive.Status.StanzaRecoveryWindow = map[string]pgbackrestv1.RecoveryWindow{
+			"another-stanza": {LastFullCatalogReadTime: &now, Repositories: testRepositoriesKey, RepositoryBackups: testRepositoryBackups},
+		}
+		Expect(windowRead(archive, testStanza, time.Now())).To(BeFalse())
 	})
 
-	It("returns an error when the archive does not exist", func(ctx SpecContext) {
-		cli := fake.NewClientBuilder().WithScheme(scheme).
-			WithObjects(newTestClusterWithPlugin("archive", podName)).Build()
+	It("is false for a fresh read without the per-repository list and true with it", func() {
+		now := metav1.Now()
+		archive := newTestArchive(nil)
+		archive.Status.StanzaRecoveryWindow = map[string]pgbackrestv1.RecoveryWindow{
+			testStanza: {LastFullCatalogReadTime: &now, Repositories: testRepositoriesKey},
+		}
+		Expect(windowRead(archive, testStanza, time.Now())).To(BeFalse())
 
-		_, err := newRunnable(cli).cycle(ctx)
-
-		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		window := archive.Status.StanzaRecoveryWindow[testStanza]
+		window.RepositoryBackups = []pgbackrestv1.RepositoryBackups{{Repo: 1}}
+		archive.Status.StanzaRecoveryWindow[testStanza] = window
+		Expect(windowRead(archive, testStanza, time.Now())).To(BeTrue())
 	})
 
-	It("skips maintenance on a replica", func(ctx SpecContext) {
-		// On a replica no pgbackrest command runs, so the fake client is enough
-		// to drive the whole cycle. The stale backup must survive.
-		cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-			newTestClusterWithPlugin("archive", "cluster-example-2"),
-			newTestArchive(ptr.To[int32](900)),
-			newTestBackup("stale", "cluster-example", "stale-id"),
-		).Build()
-
-		period, err := newRunnable(cli).cycle(ctx)
-
-		Expect(err).NotTo(HaveOccurred())
-		// The Archive is not read on a replica, so the interval it configures never comes into play.
-		Expect(period).To(BeZero())
-		Expect(remainingBackupNames(ctx, cli)).To(ConsistOf("stale"))
-	})
-
-	It("does not read the Archive on a replica", func(ctx SpecContext) {
-		archiveReads := 0
-		cli := fake.NewClientBuilder().WithScheme(scheme).
-			WithObjects(newTestClusterWithPlugin("archive", "cluster-example-2"), newTestArchive(ptr.To[int32](900))).
-			WithInterceptorFuncs(interceptor.Funcs{
-				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if _, isArchive := obj.(*pgbackrestv1.Archive); isArchive {
-						archiveReads++
-					}
-					return c.Get(ctx, key, obj, opts...)
+	DescribeTable("is false once the newest read is older than twice the maintenance interval",
+		func(interval *int32, age time.Duration, expected bool) {
+			now := time.Now().UTC().Truncate(time.Second)
+			full := metav1.NewTime(now.Add(-age - time.Hour))
+			partial := metav1.NewTime(now.Add(-age))
+			archive := newTestArchive(interval)
+			archive.Status.StanzaRecoveryWindow = map[string]pgbackrestv1.RecoveryWindow{
+				testStanza: {
+					LastFullCatalogReadTime: &full, LastPartialCatalogReadTime: &partial,
+					Repositories: testRepositoriesKey, RepositoryBackups: testRepositoryBackups,
 				},
-			}).Build()
+			}
+			Expect(windowRead(archive, testStanza, now)).To(Equal(expected))
+		},
+		Entry("within twice the configured interval", ptr.To[int32](900), 29*time.Minute, true),
+		Entry("older than twice the configured interval", ptr.To[int32](900), 31*time.Minute, false),
+		Entry("within twice the default interval when deletion is disabled", ptr.To[int32](0), 59*time.Minute, true),
+		Entry("older than twice the default interval when deletion is disabled", ptr.To[int32](0), 61*time.Minute, false),
+	)
 
-		period, err := newRunnable(cli).cycle(ctx)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(archiveReads).To(BeZero())
-		Expect(period).To(BeZero())
-	})
-
-	It("keeps the configured interval when the maintenance fails", func(ctx SpecContext) {
-		// Shared S3 keys without a secret reference fail before pgbackrest is run.
-		archive := newTestArchive(ptr.To[int32](900))
-		archive.Spec.Configuration.Repositories = []pgbackrestApi.PgbackrestRepository{testConfiguration.Repositories[0]}
-		archive.Spec.Configuration.Repositories[0].AWS = &pgbackrestApi.S3Credentials{KeyType: pgbackrestApi.KeyTypeShared}
-		cli := fake.NewClientBuilder().WithScheme(scheme).
-			WithObjects(newTestClusterWithPlugin("archive", podName), archive).Build()
-
-		period, err := newRunnable(cli).cycle(ctx)
-
-		Expect(err).To(MatchError(ContainSubstring("missing access key ID")))
-		Expect(period).To(Equal(15 * time.Minute))
-	})
-
-	It("does nothing when maintenance is disabled", func(ctx SpecContext) {
-		// Primary pod, disabled interval, a stale backup: no pgbackrest call is made (the
-		// test environment has none), the backup survives, the Archive is polled again later.
-		cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-			newTestClusterWithPlugin("archive", podName), newTestArchive(ptr.To[int32](0)),
-			newTestBackup("stale", "cluster-example", "stale-id")).Build()
-		period, err := newRunnable(cli).cycle(ctx)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(period).To(Equal(defaultCatalogMaintenanceInterval))
-		Expect(remainingBackupNames(ctx, cli)).To(ConsistOf("stale"))
+	It("is false for an entry read from another repository set", func() {
+		now := metav1.Now()
+		archive := newTestArchive(nil)
+		archive.Status.StanzaRecoveryWindow = map[string]pgbackrestv1.RecoveryWindow{
+			testStanza: {LastFullCatalogReadTime: &now, Repositories: `[["https://elsewhere","bucket","/path"]]`},
+		}
+		Expect(windowRead(archive, testStanza, time.Now())).To(BeFalse())
 	})
 })
 
@@ -711,22 +688,918 @@ var _ = Describe("initialDelay", func() {
 	})
 })
 
-var _ = Describe("CatalogMaintenanceRunnable.Start", func() {
-	It("returns when the context is cancelled", func() {
-		// Start must return nil promptly once the context is cancelled, whether
-		// it is sleeping or between cycles.
-		cli := fake.NewClientBuilder().WithScheme(scheme).Build()
-		runnable := &CatalogMaintenanceRunnable{
-			Client:         cli,
-			ClusterKey:     types.NamespacedName{Namespace: testNamespace, Name: "cluster-example"},
-			CurrentPodName: "cluster-example-1",
+var _ = Describe("unreadBackoff", func() {
+	DescribeTable("doubles from one minute up to fifteen, never beyond the configured interval",
+		func(cycles int, interval, low, high time.Duration) {
+			for range 20 {
+				backoff := unreadBackoff(cycles, interval)
+				Expect(backoff).To(BeNumerically(">=", low))
+				Expect(backoff).To(BeNumerically("<=", high))
+			}
+		},
+		Entry("first", 1, defaultCatalogMaintenanceInterval, time.Minute, time.Minute+emptyWindowPollSpread),
+		Entry("second", 2, defaultCatalogMaintenanceInterval, 2*time.Minute, 2*time.Minute+emptyWindowPollSpread),
+		Entry("third", 3, defaultCatalogMaintenanceInterval, 4*time.Minute, 4*time.Minute+emptyWindowPollSpread),
+		Entry("fourth", 4, defaultCatalogMaintenanceInterval, 8*time.Minute, 8*time.Minute+emptyWindowPollSpread),
+		Entry("fifth reaches the cap", 5, defaultCatalogMaintenanceInterval, 15*time.Minute, 15*time.Minute+emptyWindowPollSpread),
+		Entry("stays at the cap", 50, defaultCatalogMaintenanceInterval, 15*time.Minute, 15*time.Minute+emptyWindowPollSpread),
+		Entry("capped by a short interval", 5, 5*time.Minute, 5*time.Minute, 5*time.Minute),
+		Entry("capped by the shortest interval", 1, time.Minute, time.Minute, time.Minute),
+	)
+})
+
+var _ = Describe("CatalogMaintenanceRunnable", func() {
+	const podName = "cluster-example-1"
+	archiveKey := client.ObjectKey{Namespace: testNamespace, Name: "archive"}
+
+	var (
+		clock        time.Time
+		readTime     metav1.Time
+		base         client.WithWatch
+		cli          client.WithWatch
+		catalogReads int
+		readContext  context.Context
+		readResult   *catalog.Catalog
+		readErr      error
+		statusWrites int
+		statusErr    error
+		writeCtxErr  error
+		runnable     *CatalogMaintenanceRunnable
+
+		backupLists     int
+		listHasDeadline bool
+		// dropWindows makes the status update behave like an Archive CRD without the status fields: the
+		// update is accepted and the object is stored without them. refillSent copies what was stored back
+		// into the object that was sent, as a zeroing client decoder would; otherwise it is left as sent.
+		dropWindows bool
+		// dropRepositoryBackups does the same for an Archive CRD without the per-repository list only.
+		dropRepositoryBackups bool
+		refillSent            bool
+		apiReads              int
+	)
+
+	fullCatalog := func() *catalog.Catalog {
+		return &catalog.Catalog{
+			Stanza: testStanza,
+			Repos:  []catalog.PgbackrestRepo{{Key: 1}},
+			Backups: []catalog.PgbackrestBackup{{
+				ID:   "in-catalog",
+				Time: catalog.PgbackrestBackupTime{Start: 1767225000, Stop: 1767225600},
+			}},
 		}
-		ctx, cancel := context.WithCancel(context.Background())
+	}
+	partialCatalog := func() *catalog.Catalog {
+		c := fullCatalog()
+		c.Repos = append(c.Repos, catalog.PgbackrestRepo{Key: 2, Status: catalog.PgbackrestStanzaStatus{Code: 99}})
+		c.Status.Code = catalog.StanzaStatusCodeMixed
+		return c
+	}
+	unusableCatalog := func() *catalog.Catalog {
+		c := fullCatalog()
+		c.Stanza = "another-stanza"
+		return c
+	}
+	archiveWithWindow := func(interval *int32, window *pgbackrestv1.RecoveryWindow) *pgbackrestv1.Archive {
+		archive := newTestArchive(interval)
+		if window != nil {
+			archive.Status.StanzaRecoveryWindow = map[string]pgbackrestv1.RecoveryWindow{testStanza: *window}
+		}
+		return archive
+	}
+	readWindow := func() *pgbackrestv1.RecoveryWindow {
+		return &pgbackrestv1.RecoveryWindow{
+			LastFullCatalogReadTime: &readTime, Repositories: testRepositoriesKey, RepositoryBackups: testRepositoryBackups,
+		}
+	}
+	window := func(ctx context.Context) pgbackrestv1.RecoveryWindow {
+		var got pgbackrestv1.Archive
+		ExpectWithOffset(1, base.Get(ctx, archiveKey, &got)).To(Succeed())
+		return got.Status.StanzaRecoveryWindow[testStanza]
+	}
+	setup := func(objs ...client.Object) {
+		scheme := runtime.NewScheme()
+		Expect(pgbackrestv1.AddToScheme(scheme)).To(Succeed())
+		Expect(cnpgv1.AddToScheme(scheme)).To(Succeed())
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		base = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+			WithStatusSubresource(&pgbackrestv1.Archive{}).Build()
+		cli = interceptor.NewClient(base, interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+				opts ...client.SubResourceUpdateOption,
+			) error {
+				statusWrites++
+				writeCtxErr = ctx.Err()
+				if statusErr != nil {
+					return statusErr
+				}
+				archive, ok := obj.(*pgbackrestv1.Archive)
+				if !ok || (!dropWindows && !dropRepositoryBackups) {
+					return c.SubResource(sub).Update(ctx, obj, opts...)
+				}
+				stored := archive.DeepCopy()
+				if dropWindows {
+					stored.Status.StanzaRecoveryWindow = nil
+				}
+				for stanza, window := range stored.Status.StanzaRecoveryWindow {
+					window.RepositoryBackups = nil
+					stored.Status.StanzaRecoveryWindow[stanza] = window
+				}
+				if err := c.SubResource(sub).Update(ctx, stored, opts...); err != nil {
+					return err
+				}
+				if refillSent {
+					stored.DeepCopyInto(archive)
+				}
+				return nil
+			},
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*cnpgv1.BackupList); ok {
+					backupLists++
+					_, listHasDeadline = ctx.Deadline()
+				}
+				return c.List(ctx, list, opts...)
+			},
+		})
+		apiReader := interceptor.NewClient(base, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+				opts ...client.GetOption,
+			) error {
+				apiReads++
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		runnable = &CatalogMaintenanceRunnable{
+			Client:         cli,
+			APIReader:      apiReader,
+			ClusterKey:     types.NamespacedName{Namespace: testNamespace, Name: "cluster-example"},
+			CurrentPodName: podName,
+			now:            func() time.Time { return clock },
+			readCatalog: func(ctx context.Context, _ *pgbackrestApi.PgbackrestConfiguration, _ string, _ []string,
+			) (*catalog.Catalog, error) {
+				catalogReads++
+				readContext = ctx
+				return readResult, readErr
+			},
+		}
+	}
+	spread := func(d time.Duration) {
+		ExpectWithOffset(1, d).To(BeNumerically(">=", emptyWindowPollInterval))
+		ExpectWithOffset(1, d).To(BeNumerically("<", emptyWindowPollInterval+emptyWindowPollSpread))
+	}
 
-		done := make(chan error, 1)
-		go func() { done <- runnable.Start(ctx) }()
-		cancel()
+	BeforeEach(func() {
+		clock = time.Now().UTC().Truncate(time.Second)
+		readTime = metav1.NewTime(clock.Add(-time.Minute))
+		catalogReads, statusWrites, backupLists = 0, 0, 0
+		readContext, readErr, statusErr, writeCtxErr = nil, nil, nil, nil
+		listHasDeadline, dropWindows, dropRepositoryBackups, refillSent, apiReads = false, false, false, false, 0
+		readResult = fullCatalog()
+	})
 
-		Eventually(done, "2s").Should(Receive(BeNil()))
+	// deadlinesOf records how far ahead the deadline of every Get of the given kinds was.
+	deadlinesOf := func(kinds ...client.Object) map[reflect.Type][]time.Duration {
+		seen := map[reflect.Type][]time.Duration{}
+		runnable.Client = interceptor.NewClient(cli, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+				opts ...client.GetOption,
+			) error {
+				for _, kind := range kinds {
+					if reflect.TypeOf(obj) == reflect.TypeOf(kind) {
+						deadline, ok := ctx.Deadline()
+						ExpectWithOffset(1, ok).To(BeTrue(), "%T read without a deadline", obj)
+						seen[reflect.TypeOf(obj)] = append(seen[reflect.TypeOf(obj)], time.Until(deadline))
+					}
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		return seen
+	}
+	boundedByKubernetesReadTimeout := func(seen map[reflect.Type][]time.Duration, kinds ...client.Object) {
+		for _, kind := range kinds {
+			ExpectWithOffset(1, seen[reflect.TypeOf(kind)]).ToNot(BeEmpty(), "%T was not read", kind)
+			for _, remaining := range seen[reflect.TypeOf(kind)] {
+				ExpectWithOffset(1, remaining).To(BeNumerically("<=", kubernetesReadTimeout))
+				ExpectWithOffset(1, remaining).To(BeNumerically(">", kubernetesReadTimeout-10*time.Second))
+			}
+		}
+	}
+
+	Describe("windowUnread", func() {
+		It("does not look at the Archive when the plugin entry of the cluster is disabled", func(ctx SpecContext) {
+			cluster := newTestClusterWithPlugin("archive", podName)
+			cluster.Spec.Plugins[0].Enabled = ptr.To(false)
+			setup(cluster, archiveWithWindow(nil, nil))
+			seen := deadlinesOf(&cnpgv1.Cluster{}, &pgbackrestv1.Archive{})
+
+			Expect(runnable.windowUnread(ctx)).To(BeFalse())
+			Expect(seen[reflect.TypeOf(&pgbackrestv1.Archive{})]).To(BeEmpty())
+		})
+
+		It("bounds its Kubernetes reads", func(ctx SpecContext) {
+			setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(nil, nil))
+			seen := deadlinesOf(&cnpgv1.Cluster{}, &pgbackrestv1.Archive{})
+
+			Expect(runnable.windowUnread(ctx)).To(BeTrue())
+			boundedByKubernetesReadTimeout(seen, &cnpgv1.Cluster{}, &pgbackrestv1.Archive{})
+		})
+	})
+
+	Describe("cycle", func() {
+		It("bounds the Kubernetes reads but neither the catalog read nor the deletion", func(ctx SpecContext) {
+			archive := archiveWithWindow(nil, readWindow())
+			// A copy: the repositories of newTestArchive share the array of testConfiguration.
+			archive.Spec.Configuration.Repositories = []pgbackrestApi.PgbackrestRepository{testConfiguration.Repositories[0]}
+			archive.Spec.Configuration.Repositories[0].AWS = &pgbackrestApi.S3Credentials{
+				KeyType:                  pgbackrestApi.KeyTypeShared,
+				AccessKeyIDReference:     &machineryapi.SecretKeySelector{LocalObjectReference: machineryapi.LocalObjectReference{Name: "s3"}, Key: "id"},
+				SecretAccessKeyReference: &machineryapi.SecretKeySelector{LocalObjectReference: machineryapi.LocalObjectReference{Name: "s3"}, Key: "key"},
+			}
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "s3"},
+				Data:       map[string][]byte{"id": []byte("id"), "key": []byte("key")},
+			}
+			setup(newTestClusterWithPlugin("archive", podName), archive, secret,
+				newTestBackup("stale", "cluster-example", "stale-id"))
+			seen := deadlinesOf(&cnpgv1.Cluster{}, &pgbackrestv1.Archive{}, &corev1.Secret{})
+
+			_, err := runnable.cycle(ctx)
+
+			Expect(err).NotTo(HaveOccurred())
+			boundedByKubernetesReadTimeout(seen, &cnpgv1.Cluster{}, &pgbackrestv1.Archive{}, &corev1.Secret{})
+			_, catalogReadHasDeadline := readContext.Deadline()
+			Expect(catalogReadHasDeadline).To(BeFalse())
+			Expect(backupLists).To(Equal(1))
+			Expect(listHasDeadline).To(BeFalse())
+		})
+
+		It("returns an error and polls again soon when the cluster does not exist", func(ctx SpecContext) {
+			setup()
+
+			period, err := runnable.cycle(ctx)
+
+			Expect(err).To(HaveOccurred())
+			spread(period)
+		})
+
+		DescribeTable("polls again soon when the Cluster or the Archive cannot be read",
+			func(ctx SpecContext, primary string, failing client.Object) {
+				setup(newTestClusterWithPlugin("archive", primary), archiveWithWindow(nil, nil))
+				getErr := errors.New("api server unavailable")
+				runnable.Client = interceptor.NewClient(base, interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+						opts ...client.GetOption,
+					) error {
+						if reflect.TypeOf(obj) == reflect.TypeOf(failing) {
+							return getErr
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+				})
+
+				period, err := runnable.cycle(ctx)
+
+				Expect(err).To(MatchError(getErr))
+				spread(period)
+				Expect(catalogReads).To(BeZero())
+			},
+			Entry("primary, Cluster Get fails", podName, &cnpgv1.Cluster{}),
+			Entry("primary, Archive Get fails", podName, &pgbackrestv1.Archive{}),
+			Entry("replica, Cluster Get fails", "cluster-example-2", &cnpgv1.Cluster{}),
+			Entry("replica, Archive Get fails", "cluster-example-2", &pgbackrestv1.Archive{}),
+		)
+
+		It("skips the cycle when the plugin is not enabled on the cluster", func(ctx SpecContext) {
+			setup(newTestCluster())
+
+			period, err := runnable.cycle(ctx)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(period).To(BeZero())
+			Expect(catalogReads).To(BeZero())
+		})
+
+		It("returns an error when the primary has no archive name", func(ctx SpecContext) {
+			setup(newTestClusterWithPlugin("", podName))
+
+			period, err := runnable.cycle(ctx)
+
+			Expect(err).To(MatchError(ContainSubstring("pgbackrestObjectName")))
+			Expect(period).To(BeZero())
+		})
+
+		It("completes without an error on a replica of a cluster with no Archive of its own", func(ctx SpecContext) {
+			setup(newTestClusterWithPlugin("", "cluster-example-2"))
+
+			_, err := runnable.cycle(ctx)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(catalogReads).To(BeZero())
+		})
+
+		It("returns an error when the archive does not exist", func(ctx SpecContext) {
+			setup(newTestClusterWithPlugin("archive", podName))
+
+			_, err := runnable.cycle(ctx)
+
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		})
+
+		Context("on a replica", func() {
+			BeforeEach(func() {
+				readResult = fullCatalog()
+			})
+
+			It("polls with the short interval and reads no catalog while the window is unread", func(ctx SpecContext) {
+				setup(newTestClusterWithPlugin("archive", "cluster-example-2"),
+					archiveWithWindow(ptr.To[int32](900), nil),
+					newTestBackup("stale", "cluster-example", "stale-id"))
+
+				period, err := runnable.cycle(ctx)
+
+				Expect(err).NotTo(HaveOccurred())
+				spread(period)
+				Expect(catalogReads).To(BeZero())
+				Expect(remainingBackupNames(ctx, base)).To(ConsistOf("stale"))
+			})
+
+			It("treats an entry created by a failed backup as unread", func(ctx SpecContext) {
+				setup(newTestClusterWithPlugin("archive", "cluster-example-2"),
+					archiveWithWindow(ptr.To[int32](900), &pgbackrestv1.RecoveryWindow{LastFailedBackupTime: &readTime}))
+
+				period, err := runnable.cycle(ctx)
+
+				Expect(err).NotTo(HaveOccurred())
+				spread(period)
+			})
+
+			It("polls with the short interval while the window has no per-repository list", func(ctx SpecContext) {
+				setup(newTestClusterWithPlugin("archive", "cluster-example-2"), archiveWithWindow(ptr.To[int32](900),
+					&pgbackrestv1.RecoveryWindow{LastFullCatalogReadTime: &readTime, Repositories: testRepositoriesKey}))
+
+				period, err := runnable.cycle(ctx)
+
+				Expect(err).NotTo(HaveOccurred())
+				spread(period)
+				Expect(catalogReads).To(BeZero())
+			})
+
+			It("keeps the regular interval once the window has been read", func(ctx SpecContext) {
+				setup(newTestClusterWithPlugin("archive", "cluster-example-2"),
+					archiveWithWindow(ptr.To[int32](900), readWindow()))
+
+				period, err := runnable.cycle(ctx)
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(period).To(Equal(15 * time.Minute))
+				Expect(catalogReads).To(BeZero())
+			})
+
+			It("reads the catalog in the next cycle after it became the primary", func(ctx SpecContext) {
+				setup(newTestClusterWithPlugin("archive", "cluster-example-2"), archiveWithWindow(nil, nil))
+				_, err := runnable.cycle(ctx)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(catalogReads).To(BeZero())
+
+				var cluster cnpgv1.Cluster
+				Expect(base.Get(ctx, runnable.ClusterKey, &cluster)).To(Succeed())
+				cluster.Status.CurrentPrimary = podName
+				Expect(base.Update(ctx, &cluster)).To(Succeed())
+
+				_, err = runnable.cycle(ctx)
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(catalogReads).To(Equal(1))
+				Expect(window(ctx).LastFullCatalogReadTime).NotTo(BeNil())
+			})
+		})
+
+		Context("on the primary", func() {
+			It("reads the catalog right away while the window is unread and records the window", func(ctx SpecContext) {
+				setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](900), nil))
+
+				period, err := runnable.cycle(ctx)
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(catalogReads).To(Equal(1))
+				got := window(ctx)
+				Expect(got.LastFullCatalogReadTime).NotTo(BeNil())
+				Expect(got.FirstRecoverabilityPoint).NotTo(BeNil())
+				Expect(got.LastSuccessfulBackupTime).NotTo(BeNil())
+				Expect(period).To(Equal(15 * time.Minute))
+			})
+
+			It("reads the catalog right away when the window was written without the per-repository list",
+				func(ctx SpecContext) {
+					setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](900),
+						&pgbackrestv1.RecoveryWindow{LastFullCatalogReadTime: &readTime, Repositories: testRepositoriesKey}))
+					Expect(runnable.windowUnread(ctx)).To(BeTrue())
+
+					period, err := runnable.cycle(ctx)
+
+					Expect(err).NotTo(HaveOccurred())
+					Expect(catalogReads).To(Equal(1))
+					Expect(window(ctx).RepositoryBackups).To(Equal(testRepositoryBackups))
+					Expect(period).To(Equal(15 * time.Minute))
+				})
+
+			It("records the window of an entry created by a failed backup only", func(ctx SpecContext) {
+				setup(newTestClusterWithPlugin("archive", podName),
+					archiveWithWindow(nil, &pgbackrestv1.RecoveryWindow{LastFailedBackupTime: &readTime}))
+
+				_, err := runnable.cycle(ctx)
+
+				Expect(err).NotTo(HaveOccurred())
+				got := window(ctx)
+				Expect(got.LastFullCatalogReadTime).NotTo(BeNil())
+				Expect(got.LastFailedBackupTime).NotTo(BeNil())
+			})
+
+			It("deletes the Backup objects that left the catalog after refreshing the window", func(ctx SpecContext) {
+				setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(nil, readWindow()),
+					newTestBackup("stale", "cluster-example", "stale-id"),
+					newTestBackup("kept", "cluster-example", "in-catalog"))
+
+				period, err := runnable.cycle(ctx)
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(period).To(Equal(defaultCatalogMaintenanceInterval))
+				Expect(remainingBackupNames(ctx, base)).To(ConsistOf("kept"))
+				Expect(window(ctx).LastFullCatalogReadTime).ToNot(BeNil())
+				Expect(window(ctx).LastFullCatalogReadTime.Time).To(BeTemporally(">", readTime.Time))
+			})
+
+			It("refreshes the window but deletes nothing when maintenance is disabled", func(ctx SpecContext) {
+				setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](0), nil),
+					newTestBackup("stale", "cluster-example", "stale-id"))
+
+				period, err := runnable.cycle(ctx)
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(catalogReads).To(Equal(1))
+				Expect(window(ctx).LastFullCatalogReadTime).NotTo(BeNil())
+				Expect(remainingBackupNames(ctx, base)).To(ConsistOf("stale"))
+				Expect(period).To(Equal(defaultCatalogMaintenanceInterval))
+			})
+
+			It("refreshes the window from a partial catalog and keeps deletion blocked", func(ctx SpecContext) {
+				readResult = partialCatalog()
+				archive := archiveWithWindow(ptr.To[int32](900), nil)
+				archive.Spec.Configuration.Repositories = append(archive.Spec.Configuration.Repositories,
+					testConfiguration.Repositories[0])
+				setup(newTestClusterWithPlugin("archive", podName), archive,
+					newTestBackup("stale", "cluster-example", "stale-id"))
+
+				_, err := runnable.cycle(ctx)
+
+				Expect(err).NotTo(HaveOccurred())
+				got := window(ctx)
+				Expect(got.LastPartialCatalogReadTime).NotTo(BeNil())
+				Expect(got.LastFullCatalogReadTime).To(BeNil())
+				Expect(remainingBackupNames(ctx, base)).To(ConsistOf("stale"))
+			})
+
+			It("leaves the status alone for an unusable catalog and keeps polling", func(ctx SpecContext) {
+				readResult = unusableCatalog()
+				setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](900), nil),
+					newTestBackup("stale", "cluster-example", "stale-id"))
+
+				period, err := runnable.cycle(ctx)
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(statusWrites).To(BeZero())
+				Expect(window(ctx)).To(Equal(pgbackrestv1.RecoveryWindow{}))
+				Expect(remainingBackupNames(ctx, base)).To(ConsistOf("stale"))
+				spread(period)
+			})
+
+			It("bounds every pgbackrest info call of the catalog read on its own", func(ctx SpecContext) {
+				setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(nil, readWindow()))
+
+				_, err := runnable.cycle(ctx)
+
+				Expect(err).NotTo(HaveOccurred())
+				_, hasDeadline := readContext.Deadline()
+				Expect(hasDeadline).To(BeFalse())
+				timeout, ok := pgbackrestCommand.QueryTimeout(readContext)
+				Expect(ok).To(BeTrue())
+				Expect(timeout).To(Equal(catalogReadTimeout))
+			})
+
+			It("returns an error on a timed out read and polls again soon while the window is unread", func(ctx SpecContext) {
+				readResult, readErr = nil, context.DeadlineExceeded
+				setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](900), nil))
+
+				period, err := runnable.cycle(ctx)
+
+				Expect(err).To(MatchError(context.DeadlineExceeded))
+				spread(period)
+				Expect(statusWrites).To(BeZero())
+			})
+
+			It("polls again soon after a failure while the window is unread", func(ctx SpecContext) {
+				// Shared S3 keys without a secret reference fail before the catalog is read.
+				archive := archiveWithWindow(ptr.To[int32](900), nil)
+				archive.Spec.Configuration.Repositories = []pgbackrestApi.PgbackrestRepository{testConfiguration.Repositories[0]}
+				archive.Spec.Configuration.Repositories[0].AWS = &pgbackrestApi.S3Credentials{KeyType: pgbackrestApi.KeyTypeShared}
+				setup(newTestClusterWithPlugin("archive", podName), archive)
+
+				period, err := runnable.cycle(ctx)
+
+				Expect(err).To(MatchError(ContainSubstring("missing access key ID")))
+				spread(period)
+			})
+
+			It("keeps the configured interval when the maintenance fails after the window was read", func(ctx SpecContext) {
+				archive := archiveWithWindow(ptr.To[int32](900), readWindow())
+				archive.Spec.Configuration.Repositories = []pgbackrestApi.PgbackrestRepository{testConfiguration.Repositories[0]}
+				archive.Spec.Configuration.Repositories[0].AWS = &pgbackrestApi.S3Credentials{KeyType: pgbackrestApi.KeyTypeShared}
+				setup(newTestClusterWithPlugin("archive", podName), archive)
+
+				period, err := runnable.cycle(ctx)
+
+				Expect(err).To(MatchError(ContainSubstring("missing access key ID")))
+				Expect(period).To(Equal(15 * time.Minute))
+			})
+
+			It("keeps the configured interval after a read error once the window was read", func(ctx SpecContext) {
+				readResult, readErr = nil, errors.New("boom")
+				setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](900), readWindow()))
+
+				period, err := runnable.cycle(ctx)
+
+				Expect(err).To(MatchError(ContainSubstring("boom")))
+				Expect(period).To(Equal(15 * time.Minute))
+			})
+
+			It("still deletes the stale Backup objects when the status write fails", func(ctx SpecContext) {
+				statusErr = errors.New("status update refused")
+				setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(nil, nil),
+					newTestBackup("stale", "cluster-example", "stale-id"))
+
+				_, err := runnable.cycle(ctx)
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(statusWrites).To(BeNumerically(">", 0))
+				Expect(remainingBackupNames(ctx, base)).To(BeEmpty())
+			})
+
+			Context("while the window stays unread", func() {
+				It("backs off and does not list the Backups again before their period", func(ctx SpecContext) {
+					statusErr = errors.New("status update refused")
+					setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(nil, nil))
+
+					first, err := runnable.cycle(ctx)
+					Expect(err).NotTo(HaveOccurred())
+					second, err := runnable.cycle(ctx)
+					Expect(err).NotTo(HaveOccurred())
+
+					spread(first)
+					Expect(second).To(BeNumerically(">=", 2*emptyWindowPollInterval))
+					Expect(second).To(BeNumerically(">", first))
+					Expect(catalogReads).To(Equal(2))
+					Expect(backupLists).To(Equal(1))
+				})
+
+				It("wakes up for the deletion when it is due before the backoff ends", func(ctx SpecContext) {
+					statusErr = errors.New("status update refused")
+					setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](60), nil))
+
+					first, err := runnable.cycle(ctx)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(first).To(BeNumerically("<=", time.Minute))
+					Expect(backupLists).To(Equal(1))
+
+					clock = clock.Add(50 * time.Second)
+					second, err := runnable.cycle(ctx)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(second).To(BeNumerically("<=", 10*time.Second))
+					Expect(backupLists).To(Equal(1))
+
+					clock = clock.Add(second)
+					_, err = runnable.cycle(ctx)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(backupLists).To(Equal(2))
+				})
+
+				It("never polls less often than the configured interval", func(ctx SpecContext) {
+					statusErr = errors.New("status update refused")
+					setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](300), nil))
+
+					for range 6 {
+						period, err := runnable.cycle(ctx)
+						Expect(err).NotTo(HaveOccurred())
+						Expect(period).To(BeNumerically("<=", 5*time.Minute))
+					}
+				})
+
+				It("starts the backoff over when the pod becomes the primary again", func(ctx SpecContext) {
+					statusErr = errors.New("status update refused")
+					setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(nil, nil))
+					setPrimary := func(primary string) {
+						var cluster cnpgv1.Cluster
+						Expect(base.Get(ctx, runnable.ClusterKey, &cluster)).To(Succeed())
+						cluster.Status.CurrentPrimary = primary
+						Expect(base.Update(ctx, &cluster)).To(Succeed())
+					}
+
+					_, err := runnable.cycle(ctx)
+					Expect(err).NotTo(HaveOccurred())
+					second, err := runnable.cycle(ctx)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(second).To(BeNumerically(">=", 2*emptyWindowPollInterval))
+
+					setPrimary("cluster-example-2")
+					_, err = runnable.cycle(ctx)
+					Expect(err).NotTo(HaveOccurred())
+					setPrimary(podName)
+					again, err := runnable.cycle(ctx)
+
+					Expect(err).NotTo(HaveOccurred())
+					spread(again)
+				})
+
+				It("starts the backoff over after a cycle that left the window read", func(ctx SpecContext) {
+					statusErr = errors.New("status update refused")
+					setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(nil, nil))
+					_, err := runnable.cycle(ctx)
+					Expect(err).NotTo(HaveOccurred())
+
+					statusErr = nil
+					read, err := runnable.cycle(ctx)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(read).To(Equal(defaultCatalogMaintenanceInterval))
+
+					statusErr = errors.New("status update refused")
+					clock = clock.Add(2*defaultCatalogMaintenanceInterval + time.Minute)
+					again, err := runnable.cycle(ctx)
+
+					Expect(err).NotTo(HaveOccurred())
+					spread(again)
+				})
+
+				DescribeTable("counts a window that the API server did not persist as unread",
+					func(ctx SpecContext, refill bool) {
+						dropWindows, refillSent = true, refill
+						setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](900), nil))
+
+						first, err := runnable.cycle(ctx)
+						Expect(err).NotTo(HaveOccurred())
+						second, err := runnable.cycle(ctx)
+						Expect(err).NotTo(HaveOccurred())
+
+						Expect(statusWrites).To(Equal(2))
+						spread(first)
+						Expect(second).To(BeNumerically(">=", 2*emptyWindowPollInterval))
+						Expect(second).To(BeNumerically("<", 15*time.Minute))
+					},
+					Entry("the sent object is left as it was", false),
+					Entry("the sent object is refilled from the response", true),
+				)
+
+				DescribeTable("reports a window that the API server did not persist",
+					func(ctx SpecContext, refill bool) {
+						dropWindows, refillSent = true, refill
+						setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](900), nil))
+						var archive pgbackrestv1.Archive
+						Expect(base.Get(ctx, archiveKey, &archive)).To(Succeed())
+						target := newStatusTarget(&archive, testStanza)
+
+						refresh := runnable.refreshRecoveryWindow(ctx, target,
+							newCatalogSnapshot(fullCatalog(), testStanza, target.repositories, clock), fullCatalog(), false)
+
+						Expect(refresh).To(Equal(windowRefresh{read: false, notPersisted: true}))
+					},
+					Entry("the sent object is left as it was", false),
+					Entry("the sent object is refilled from the response", true),
+				)
+
+				DescribeTable("reports a window persisted without the per-repository list as not persisted",
+					func(ctx SpecContext, refill bool) {
+						dropRepositoryBackups, refillSent = true, refill
+						setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](900), nil))
+						var archive pgbackrestv1.Archive
+						Expect(base.Get(ctx, archiveKey, &archive)).To(Succeed())
+						target := newStatusTarget(&archive, testStanza)
+
+						refresh := runnable.refreshRecoveryWindow(ctx, target,
+							newCatalogSnapshot(fullCatalog(), testStanza, target.repositories, clock), fullCatalog(), false)
+
+						Expect(refresh).To(Equal(windowRefresh{read: false, notPersisted: true}))
+						Expect(window(ctx).LastFullCatalogReadTime).NotTo(BeNil())
+						Expect(window(ctx).RepositoryBackups).To(BeEmpty())
+					},
+					Entry("the sent object is left as it was", false),
+					Entry("the sent object is refilled from the response", true),
+				)
+
+				It("confirms a persisted window with a fresh read and goes back to the interval", func(ctx SpecContext) {
+					setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](900), nil))
+					var archive pgbackrestv1.Archive
+					Expect(base.Get(ctx, archiveKey, &archive)).To(Succeed())
+					target := newStatusTarget(&archive, testStanza)
+
+					refresh := runnable.refreshRecoveryWindow(ctx, target,
+						newCatalogSnapshot(fullCatalog(), testStanza, target.repositories, clock), fullCatalog(), false)
+
+					Expect(refresh).To(Equal(windowRefresh{read: true}))
+					Expect(apiReads).To(Equal(2))
+				})
+
+				It("goes back to the interval after the first persisted read", func(ctx SpecContext) {
+					setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](900), nil))
+
+					period, err := runnable.cycle(ctx)
+
+					Expect(err).NotTo(HaveOccurred())
+					Expect(period).To(Equal(15 * time.Minute))
+					Expect(apiReads).To(Equal(2))
+				})
+
+				It("does not read the Archive again on a cycle that started with the window read", func(ctx SpecContext) {
+					setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](900), readWindow()))
+
+					period, err := runnable.cycle(ctx)
+
+					Expect(err).NotTo(HaveOccurred())
+					Expect(statusWrites).To(Equal(1))
+					Expect(apiReads).To(Equal(1))
+					Expect(period).To(Equal(15 * time.Minute))
+				})
+
+				It("runs a deletion skipped by an incomplete catalog as soon as the catalog is complete",
+					func(ctx SpecContext) {
+						readResult = partialCatalog()
+						archive := archiveWithWindow(nil, nil)
+						archive.Spec.Configuration.Repositories = append(archive.Spec.Configuration.Repositories,
+							pgbackrestApi.PgbackrestRepository{EndpointURL: "https://s3.example.com", Bucket: "bucket-2"})
+						setup(newTestClusterWithPlugin("archive", podName), archive,
+							newTestBackup("stale", "cluster-example", "stale-id"))
+
+						_, err := runnable.cycle(ctx)
+						Expect(err).NotTo(HaveOccurred())
+						Expect(backupLists).To(BeZero())
+
+						readResult = fullCatalog()
+						readResult.Repos = append(readResult.Repos, catalog.PgbackrestRepo{Key: 2})
+						_, err = runnable.cycle(ctx)
+
+						Expect(err).NotTo(HaveOccurred())
+						Expect(backupLists).To(Equal(1))
+					})
+			})
+
+			It("keeps the interval when a newer snapshot is already stored than the cached Archive shows",
+				func(ctx SpecContext) {
+					newer := metav1.NewTime(clock.Add(time.Minute))
+					setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](900),
+						&pgbackrestv1.RecoveryWindow{
+							LastFullCatalogReadTime: &newer, Repositories: testRepositoriesKey,
+							RepositoryBackups: testRepositoryBackups,
+						}))
+					runnable.Client = interceptor.NewClient(cli, interceptor.Funcs{
+						Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+							opts ...client.GetOption,
+						) error {
+							if err := c.Get(ctx, key, obj, opts...); err != nil {
+								return err
+							}
+							if archive, ok := obj.(*pgbackrestv1.Archive); ok {
+								archive.Status = pgbackrestv1.ArchiveStatus{}
+							}
+							return nil
+						},
+					})
+
+					period, err := runnable.cycle(ctx)
+
+					Expect(err).NotTo(HaveOccurred())
+					Expect(statusWrites).To(BeZero())
+					Expect(period).To(Equal(15 * time.Minute))
+				})
+
+			It("writes the status even when the cycle context is cancelled meanwhile", func(ctx SpecContext) {
+				setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(nil, nil))
+				cycleCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				runnable.readCatalog = func(context.Context, *pgbackrestApi.PgbackrestConfiguration, string, []string,
+				) (*catalog.Catalog, error) {
+					cancel()
+					return fullCatalog(), nil
+				}
+
+				_, err := runnable.cycle(cycleCtx)
+
+				Expect(err).NotTo(HaveOccurred())
+				Expect(statusWrites).To(Equal(1))
+				Expect(writeCtxErr).NotTo(HaveOccurred())
+				Expect(window(ctx).LastFullCatalogReadTime).NotTo(BeNil())
+			})
+		})
+	})
+
+	Describe("Start", func() {
+		var (
+			waits      []time.Duration
+			afterCalls func(n int)
+		)
+
+		BeforeEach(func() {
+			waits, afterCalls = nil, func(int) {}
+		})
+
+		start := func(ctx context.Context) {
+			startCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			runnable.after = func(d time.Duration) <-chan time.Time {
+				waits = append(waits, d)
+				afterCalls(len(waits))
+				if len(waits) >= 4 {
+					cancel()
+					return nil
+				}
+				ready := make(chan time.Time, 1)
+				ready <- time.Time{}
+				return ready
+			}
+			ExpectWithOffset(1, runnable.Start(startCtx)).To(Succeed())
+		}
+
+		It("returns when the context is cancelled", func() {
+			setup()
+			runnable.after = nil
+			ctx, cancel := context.WithCancel(context.Background())
+
+			done := make(chan error, 1)
+			go func() { done <- runnable.Start(ctx) }()
+			cancel()
+
+			Eventually(done, "2s").Should(Receive(BeNil()))
+		})
+
+		It("runs the first cycle without the random delay while the window is unread", func(ctx SpecContext) {
+			setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(ptr.To[int32](900), nil))
+
+			start(ctx)
+
+			Expect(waits[0]).To(BeNumerically("<", emptyWindowPollSpread))
+			Expect(catalogReads).To(BeNumerically(">=", 1))
+			Expect(window(ctx).LastFullCatalogReadTime).NotTo(BeNil())
+			Expect(waits[1]).To(Equal(15 * time.Minute))
+		})
+
+		It("does the same when the window cannot be looked up yet", func(ctx SpecContext) {
+			setup()
+
+			start(ctx)
+
+			Expect(waits[0]).To(BeNumerically("<", emptyWindowPollSpread))
+		})
+
+		It("waits the spread initial delay when the window has already been read", func(ctx SpecContext) {
+			firstWaits := make([]time.Duration, 0, 10)
+			for range 10 {
+				setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(nil, readWindow()))
+				waits = nil
+				start(ctx)
+				firstWaits = append(firstWaits, waits[0])
+			}
+
+			Expect(firstWaits).To(HaveEach(BeNumerically("<", defaultCatalogMaintenanceInterval)))
+			Expect(firstWaits).To(ContainElement(BeNumerically(">=", emptyWindowPollSpread)))
+		})
+
+		It("starts reading once the pod became the primary without a restart", func(ctx SpecContext) {
+			setup(newTestClusterWithPlugin("archive", "cluster-example-2"), archiveWithWindow(nil, nil))
+			afterCalls = func(n int) {
+				if n != 3 {
+					return
+				}
+				var cluster cnpgv1.Cluster
+				Expect(base.Get(ctx, runnable.ClusterKey, &cluster)).To(Succeed())
+				cluster.Status.CurrentPrimary = podName
+				Expect(base.Update(ctx, &cluster)).To(Succeed())
+			}
+
+			start(ctx)
+
+			Expect(waits[0]).To(BeNumerically("<", emptyWindowPollSpread))
+			Expect(waits[1:3]).To(HaveEach(BeNumerically("<", emptyWindowPollInterval+emptyWindowPollSpread)))
+			Expect(catalogReads).To(Equal(1))
+		})
+
+		It("backs off after timed out reads while the window is unread", func(ctx SpecContext) {
+			readResult, readErr = nil, context.DeadlineExceeded
+			setup(newTestClusterWithPlugin("archive", podName), archiveWithWindow(nil, nil))
+
+			start(ctx)
+
+			Expect(waits[0]).To(BeNumerically("<", emptyWindowPollSpread))
+			spread(waits[1])
+			Expect(waits[2]).To(BeNumerically(">=", 2*emptyWindowPollInterval))
+			Expect(waits[2]).To(BeNumerically("<", 2*emptyWindowPollInterval+emptyWindowPollSpread))
+			Expect(waits[3]).To(BeNumerically(">=", 4*emptyWindowPollInterval))
+			Expect(catalogReads).To(Equal(3))
+		})
 	})
 })

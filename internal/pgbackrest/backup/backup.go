@@ -225,7 +225,7 @@ func (b *Command) GetExecutedBackupInfo(
 	backupName string,
 	stanza string,
 	env []string,
-) (*pgbackrestCatalog.Catalog, error) {
+) (single, full *pgbackrestCatalog.Catalog, err error) {
 	return pgbackrestCommand.GetBackupByAnnotatedName(
 		ctx,
 		backupName,

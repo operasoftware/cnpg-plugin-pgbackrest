@@ -22,6 +22,7 @@ import (
 
 	"github.com/cloudnative-pg/cnpg-i-machinery/pkg/pluginhelper/http"
 	"github.com/cloudnative-pg/cnpg-i/pkg/backup"
+	"github.com/cloudnative-pg/cnpg-i/pkg/metrics"
 	restorejob "github.com/cloudnative-pg/cnpg-i/pkg/restore/job"
 	"github.com/cloudnative-pg/cnpg-i/pkg/wal"
 	"google.golang.org/grpc"
@@ -33,7 +34,10 @@ import (
 
 // CNPGI is the implementation of the PostgreSQL sidecar
 type CNPGI struct {
-	Client         client.Client
+	Client client.Client
+	// MetricsClient serves the metrics only, see newSidecarClients.
+	MetricsClient  client.Client
+	APIReader      client.Reader
 	PGDataPath     string
 	PGWALPath      string
 	SpoolDirectory string
@@ -55,6 +59,7 @@ func (c *CNPGI) Start(ctx context.Context) error {
 		})
 		backup.RegisterBackupServer(server, BackupServiceImplementation{
 			Client:       c.Client,
+			APIReader:    c.APIReader,
 			InstanceName: c.InstanceName,
 			PGDataPath:   c.PGDataPath,
 		})
@@ -66,6 +71,7 @@ func (c *CNPGI) Start(ctx context.Context) error {
 			PgDataPath:           c.PGDataPath,
 			PgWalFolderToSymlink: common.PgWalVolumePgWalPath,
 		})
+		metrics.RegisterMetricsServer(server, MetricsServiceImplementation{Client: c.MetricsClient})
 		common.AddHealthCheck(server)
 		return nil
 	}
