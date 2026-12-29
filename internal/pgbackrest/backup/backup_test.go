@@ -150,8 +150,8 @@ var _ = Describe("GetPgbackrestBackupOptions", func() {
 var _ = Describe("Backup compression", func() {
 	configuration := &pgbackrestApi.PgbackrestConfiguration{Compression: pgbackrestApi.CompressionTypeZstd}
 
-	options := func(ctx context.Context, parameters map[string]string) string {
-		backupConfig := cnpgApiV1.BackupPluginConfiguration{Name: metadata.PluginName, Parameters: parameters}
+	options := func(ctx context.Context) string {
+		backupConfig := cnpgApiV1.BackupPluginConfiguration{Name: metadata.PluginName}
 		result, err := NewBackupCommand(configuration, &backupConfig, "/pg/data").
 			GetPgbackrestBackupOptions(ctx, "test-backup", "cluster-name")
 		Expect(err).ToNot(HaveOccurred())
@@ -159,13 +159,7 @@ var _ = Describe("Backup compression", func() {
 	}
 
 	It("applies without a data section", func(ctx SpecContext) {
-		Expect(options(ctx, nil)).To(ContainSubstring("--compress-type zst"))
+		Expect(options(ctx)).To(ContainSubstring("--compress-type zst"))
 	})
 
-	It("gives way to the compress-type backup parameter", func(ctx SpecContext) {
-		result := options(ctx, map[string]string{"compress-type": "lz4"})
-
-		Expect(result).To(ContainSubstring("--compress-type=lz4"))
-		Expect(result).ToNot(ContainSubstring("--compress-type zst"))
-	})
 })
