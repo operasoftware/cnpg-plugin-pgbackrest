@@ -78,7 +78,7 @@ func (b *Command) GetPgbackrestRestoreOptions(
 		options,
 		"--stanza", stanza,
 		"--lock-path",
-		"/controller/tmp/pgbackrest")
+		pgbackrestCommand.LockPath)
 
 	options, err := b.GetRestoreConfiguration(options)
 	if err != nil {

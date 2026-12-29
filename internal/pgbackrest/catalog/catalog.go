@@ -314,6 +314,12 @@ type PgbackrestBackupTime struct {
 // PgbackrestBackup represent a backup as created by pgbackrest
 type PgbackrestBackup struct {
 	Annotations map[string]string `json:"annotation,omitempty"`
+	Database    struct {
+		RepoKey int `json:"repo-key"`
+	} `json:"database"`
+	Info struct {
+		Delta *uint64 `json:"delta"`
+	} `json:"info"`
 
 	Time PgbackrestBackupTime       `json:"timestamp"`
 	WAL  PgbackrestBackupWALArchive `json:"archive"`
