@@ -37,7 +37,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 
 FROM debian:13-slim AS pgbackrestinstaller
 # renovate: datasource=deb depName=pgbackrest versioning=deb
-ARG PGBACKREST_VERSION=2.60.1-1.pgdg13+1
+ARG PGBACKREST_VERSION=2.60.2-1.pgdg13+1
 RUN apt-get update && \
     apt-get install -y postgresql-common && \
     /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && \
