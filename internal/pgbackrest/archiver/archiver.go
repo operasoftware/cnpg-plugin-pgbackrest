@@ -199,7 +199,7 @@ func (archiver *WALArchiver) PgbackrestCheckWalArchiveOptions(
 		"--stanza",
 		stanza,
 		"--lock-path",
-		"/controller/tmp/pgbackrest",
+		pgbackrestCommand.LockPath,
 	)
 	return options, nil
 }
