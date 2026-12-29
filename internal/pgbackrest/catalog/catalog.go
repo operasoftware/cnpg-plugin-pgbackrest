@@ -19,11 +19,14 @@ limitations under the License.
 package catalog
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/cloudnative-pg/machinery/pkg/log"
 	"github.com/cloudnative-pg/machinery/pkg/types"
 )
 
@@ -254,18 +257,37 @@ func (catalog *Catalog) findBackupFromID(backupID string) (*PgbackrestBackup, er
 	return nil, fmt.Errorf("no backup found with ID %s", backupID)
 }
 
-// GetBackupIDFromAnnotatedName returns the ID of the backup with the custom CNPG
-// annotation set to the provided name.
-func (catalog *Catalog) GetBackupIDFromAnnotatedName(backupName string) string {
-	// This function is usually called to retrieve latest backup so it's more efficient
+// FindBackupFromAnnotatedName returns the latest completed backup with the custom CNPG
+// annotation set to the provided name, or nil if no matching completed backup exists.
+func (catalog *Catalog) FindBackupFromAnnotatedName(
+	ctx context.Context,
+	backupName string,
+) *PgbackrestBackup {
+	if backupName == "" {
+		return nil
+	}
+
+	// This function is usually called to retrieve the latest backup so it's more efficient
 	// to iterate from the end.
 	for i := len(catalog.Backups) - 1; i >= 0; i-- {
 		pgbackrestBackup := catalog.Backups[i]
-		if pgbackrestBackup.Annotations[BackupNameAnnotation] == backupName {
-			return pgbackrestBackup.ID
+		if pgbackrestBackup.Annotations[BackupNameAnnotation] != backupName {
+			continue
 		}
+		if !pgbackrestBackup.isBackupDone() {
+			log.FromContext(ctx).Warning(
+				"Found matching backup that is not completed yet",
+				"name", backupName,
+				"backupID", pgbackrestBackup.ID,
+				"stanza", catalog.Stanza,
+				"startTime", pgbackrestBackup.Time.Start,
+				"stopTime", pgbackrestBackup.Time.Stop,
+			)
+			continue
+		}
+		return &catalog.Backups[i]
 	}
-	return ""
+	return nil
 }
 
 // PgbackrestBackupLSN represents an LSN range the backup contains
@@ -399,19 +421,25 @@ func (catalog *Catalog) DescribesRepositories(repositories int) bool {
 	return true
 }
 
+// DescribeStatus returns a human-readable summary of the stanza and repository statuses
+// reported by "pgbackrest info".
+func (catalog *Catalog) DescribeStatus() string {
+	status := fmt.Sprintf("stanza status %d (%q)", catalog.Status.Code, catalog.Status.Message)
+	if len(catalog.Repos) == 0 {
+		return status
+	}
+
+	repos := make([]string, 0, len(catalog.Repos))
+	for _, repo := range catalog.Repos {
+		repos = append(repos, fmt.Sprintf("repo%d=%d (%q)", repo.Key, repo.Status.Code, repo.Status.Message))
+	}
+	return fmt.Sprintf("%s; repositories: %s", status, strings.Join(repos, ", "))
+}
+
 // describesContent tells whether a status code belongs to a repository whose content
 // could be read in full; an empty repository has been read as completely as a used one.
 func describesContent(statusCode int) bool {
 	return statusCode == StanzaStatusCodeOk || statusCode == StanzaStatusCodeNoBackup
-}
-
-// NewSingleBackupCatalogFromPgbackrestInfo parses the output of pgbackrest info
-// targeting a single backup via "--set".
-// While structure is the same as for the full backups list there is only a single
-// backup in the list but with additional fields included.
-func NewSingleBackupCatalogFromPgbackrestInfo(rawJSON string) (*Catalog, error) {
-	// Currently parsing logic is exactly the same as for the full backups list.
-	return NewCatalogFromPgbackrestInfo(rawJSON)
 }
 
 func (b *PgbackrestBackup) isBackupDone() bool {

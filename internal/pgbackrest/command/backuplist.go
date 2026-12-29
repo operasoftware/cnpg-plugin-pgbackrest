@@ -55,7 +55,6 @@ func executeQueryCommand(
 	ctx context.Context,
 	pgbackrestConfiguration *pgbackrestApi.PgbackrestConfiguration,
 	stanza string,
-	additionalOptions []string,
 	env []string,
 ) (string, error) {
 	contextLogger := log.FromContext(ctx).WithName("pgbackrest")
@@ -74,7 +73,6 @@ func executeQueryCommand(
 	}
 
 	options = append(options, "--stanza", stanza)
-	options = append(options, additionalOptions...)
 
 	var stdoutBuffer bytes.Buffer
 	var stderrBuffer bytes.Buffer
@@ -109,7 +107,6 @@ func GetBackupList(
 		ctx,
 		pgbackrestConfiguration,
 		stanza,
-		[]string{},
 		env,
 	)
 	if err != nil {
@@ -134,57 +131,44 @@ func GetBackupByAnnotatedName(
 	stanza string,
 	pgbackrestConfiguration *pgbackrestApi.PgbackrestConfiguration,
 	env []string,
-) (*catalog.Catalog, error) {
+) (*catalog.PgbackrestBackup, error) {
 	contextLogger := log.FromContext(ctx)
 	fullCatalog, err := GetBackupList(ctx, pgbackrestConfiguration, stanza, env)
 	if err != nil {
 		return nil, err
 	}
-	backupID := fullCatalog.GetBackupIDFromAnnotatedName(backupName)
-	if backupID == "" {
-		contextLogger.Error(err, "Can't find backup with name",
-			"name", backupName)
-		return nil, err
+
+	if found := fullCatalog.FindBackupFromAnnotatedName(ctx, backupName); found != nil {
+		return found, nil
 	}
 
-	rawJSON, err := executeQueryCommand(
-		ctx,
-		pgbackrestConfiguration,
-		stanza,
-		[]string{"--set", backupID},
-		env,
-	)
-	if err != nil {
-		return nil, err
+	switch {
+	case fullCatalog.Stanza != stanza:
+		err = fmt.Errorf(
+			"cannot find backup %q: catalog describes stanza %q instead of %q",
+			backupName, fullCatalog.Stanza, stanza,
+		)
+	case !isCatalogCompleteForConfig(fullCatalog, pgbackrestConfiguration):
+		err = fmt.Errorf(
+			"cannot find backup %q in stanza %q: incomplete pgbackrest catalog (%s)",
+			backupName, stanza, fullCatalog.DescribeStatus(),
+		)
+	default:
+		err = fmt.Errorf("no backup named %q found in stanza %q", backupName, stanza)
 	}
 
-	contextLogger.Debug("raw backup pgbackrest object", "rawPgbackrestObject", rawJSON)
-
-	return catalog.NewSingleBackupCatalogFromPgbackrestInfo(rawJSON)
+	contextLogger.Error(err, "Can't find backup with name", "name", backupName, "stanza", stanza)
+	return nil, err
 }
 
-// GetLatestBackup returns the latest executed backup
-func GetLatestBackup(
-	ctx context.Context,
-	stanza string,
+func isCatalogCompleteForConfig(
+	fullCatalog *catalog.Catalog,
 	pgbackrestConfiguration *pgbackrestApi.PgbackrestConfiguration,
-	env []string,
-) (*catalog.PgbackrestBackup, error) {
-	contextLogger := log.FromContext(ctx)
-	// Extracting the latest backup using pgbackrest info
-	backupList, err := GetBackupList(ctx, pgbackrestConfiguration, stanza, env)
-	if err != nil {
-		// Proper logging already happened inside GetBackupList
-		return nil, err
+) bool {
+	if pgbackrestConfiguration != nil && len(pgbackrestConfiguration.Repositories) > 0 {
+		return fullCatalog.DescribesRepositories(len(pgbackrestConfiguration.Repositories))
 	}
 
-	contextLogger.Debug("raw backup list object", "backupList", backupList)
-
-	// We have just made a new backup, if the backup list is empty
-	// something is going wrong in the cloud storage
-	if len(backupList.Backups) == 0 {
-		return nil, fmt.Errorf("no backup found on the remote object storage")
-	}
-
-	return backupList.LatestBackupInfo(), nil
+	return fullCatalog.Status.Code == catalog.StanzaStatusCodeOk ||
+		fullCatalog.Status.Code == catalog.StanzaStatusCodeNoBackup
 }
