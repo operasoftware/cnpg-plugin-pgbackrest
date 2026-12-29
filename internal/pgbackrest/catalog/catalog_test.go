@@ -18,7 +18,11 @@ limitations under the License.
 package catalog
 
 import (
+	"bytes"
 	"time"
+
+	ctrlLog "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -269,6 +273,191 @@ var _ = Describe("pgbackrest info parsing", func() {
 		Entry("more repositories than configured", 0, []int{0, 0}, 1, false),
 	)
 
+	Describe("FindBackupFromAnnotatedName", func() {
+		It("returns the matching completed backup with all parsed fields", func(ctx SpecContext) {
+			result, err := NewCatalogFromPgbackrestInfo(pgbackrestInfoOutput)
+			Expect(err).ToNot(HaveOccurred())
+
+			var logBuf bytes.Buffer
+			logCtx := ctrlLog.IntoContext(ctx, zap.New(zap.WriteTo(&logBuf)))
+
+			found := result.FindBackupFromAnnotatedName(logCtx, "backup-20250331150451")
+			Expect(found).ToNot(BeNil())
+			Expect(found.ID).To(Equal("20250331-142029F_20250331-150451I"))
+			Expect(found.Type).To(Equal("incr"))
+			Expect(found.Prior).To(Equal("20250331-142029F"))
+			Expect(found.Time).To(Equal(PgbackrestBackupTime{Start: 1743433491, Stop: 1743433492}))
+			Expect(found.WAL).To(Equal(PgbackrestBackupWALArchive{
+				Start: "000000010000000000000009",
+				Stop:  "000000010000000000000009",
+			}))
+			Expect(found.LSN).To(Equal(PgbackrestBackupLSN{Start: "0/9000028", Stop: "0/9000158"}))
+			Expect(found.Annotations).To(HaveKeyWithValue(BackupNameAnnotation, "backup-20250331150451"))
+			Expect(logBuf.String()).To(BeEmpty())
+		})
+
+		It("returns the newest match when multiple entries share the same annotation", func(ctx SpecContext) {
+			c := &Catalog{
+				Backups: []PgbackrestBackup{
+					{
+						ID:          "20250331-142029F",
+						Annotations: map[string]string{BackupNameAnnotation: "backup-dup"},
+						Time:        PgbackrestBackupTime{Start: 100, Stop: 110},
+					},
+					{
+						ID:          "20250331-150451F",
+						Annotations: map[string]string{BackupNameAnnotation: "backup-dup"},
+						Time:        PgbackrestBackupTime{Start: 200, Stop: 210},
+					},
+				},
+			}
+
+			found := c.FindBackupFromAnnotatedName(ctx, "backup-dup")
+			Expect(found).ToNot(BeNil())
+			Expect(found.ID).To(Equal("20250331-150451F"))
+		})
+
+		It("returns nil when the backup name is unknown", func(ctx SpecContext) {
+			result, err := NewCatalogFromPgbackrestInfo(pgbackrestInfoOutput)
+			Expect(err).ToNot(HaveOccurred())
+
+			Expect(result.FindBackupFromAnnotatedName(ctx, "backup-nonexistent")).To(BeNil())
+		})
+
+		It("returns nil for an empty backup name even when unannotated backups exist", func(ctx SpecContext) {
+			c := &Catalog{
+				Backups: []PgbackrestBackup{
+					{
+						ID:   "20250331-142029F",
+						Time: PgbackrestBackupTime{Start: 100, Stop: 110},
+					},
+					{
+						ID:          "20250331-150451F",
+						Annotations: map[string]string{"other": "value"},
+						Time:        PgbackrestBackupTime{Start: 200, Stop: 210},
+					},
+				},
+			}
+
+			Expect(c.FindBackupFromAnnotatedName(ctx, "")).To(BeNil())
+		})
+
+		It("logs a warning and skips incomplete matching backups missing start or stop timestamps", func(ctx SpecContext) {
+			c := &Catalog{
+				Stanza: "test-stanza",
+				Backups: []PgbackrestBackup{
+					{
+						ID:          "20250331-142029F",
+						Annotations: map[string]string{BackupNameAnnotation: "backup-no-start"},
+						Time:        PgbackrestBackupTime{Start: 0, Stop: 110},
+					},
+					{
+						ID:          "20250331-150451F",
+						Annotations: map[string]string{BackupNameAnnotation: "backup-no-stop"},
+						Time:        PgbackrestBackupTime{Start: 200, Stop: 0},
+					},
+					{
+						ID:          "20250331-160000F",
+						Annotations: map[string]string{BackupNameAnnotation: "backup-other-incomplete"},
+						Time:        PgbackrestBackupTime{Start: 300, Stop: 0},
+					},
+				},
+			}
+
+			var logBuf bytes.Buffer
+			logCtx := ctrlLog.IntoContext(ctx, zap.New(zap.WriteTo(&logBuf)))
+
+			Expect(c.FindBackupFromAnnotatedName(logCtx, "backup-no-start")).To(BeNil())
+			Expect(logBuf.String()).To(And(
+				ContainSubstring("Found matching backup that is not completed yet"),
+				ContainSubstring(`"name":"backup-no-start"`),
+				ContainSubstring(`"backupID":"20250331-142029F"`),
+				ContainSubstring(`"stanza":"test-stanza"`),
+				ContainSubstring(`"startTime":0`),
+				ContainSubstring(`"stopTime":110`),
+			))
+
+			logBuf.Reset()
+			Expect(c.FindBackupFromAnnotatedName(logCtx, "backup-no-stop")).To(BeNil())
+			Expect(logBuf.String()).To(And(
+				ContainSubstring("Found matching backup that is not completed yet"),
+				ContainSubstring(`"name":"backup-no-stop"`),
+				ContainSubstring(`"backupID":"20250331-150451F"`),
+				ContainSubstring(`"stanza":"test-stanza"`),
+				ContainSubstring(`"startTime":200`),
+				ContainSubstring(`"stopTime":0`),
+			))
+
+			logBuf.Reset()
+			Expect(c.FindBackupFromAnnotatedName(logCtx, "backup-nonexistent")).To(BeNil())
+			Expect(logBuf.String()).To(BeEmpty())
+		})
+	})
+
+	Describe("DescribeStatus", func() {
+		It("formats missing stanza status without repositories", func() {
+			c := &Catalog{
+				Status: PgbackrestStanzaStatus{
+					Code:    StanzaStatusCodeMissing,
+					Message: "missing stanza path",
+				},
+			}
+
+			Expect(c.DescribeStatus()).To(Equal(`stanza status 1 ("missing stanza path")`))
+		})
+
+		It("formats single-repo error status with its message", func() {
+			c := &Catalog{
+				Status: PgbackrestStanzaStatus{
+					Code:    99,
+					Message: "other",
+				},
+				Repos: []PgbackrestRepo{
+					{
+						Key: 1,
+						Status: PgbackrestStanzaStatus{
+							Code:    99,
+							Message: "[HttpRequestError] unable to connect",
+						},
+					},
+				},
+			}
+
+			Expect(c.DescribeStatus()).To(Equal(
+				`stanza status 99 ("other"); repositories: repo1=99 ("[HttpRequestError] unable to connect")`,
+			))
+		})
+
+		It("formats multi-repo mixed status", func() {
+			c := &Catalog{
+				Status: PgbackrestStanzaStatus{
+					Code:    StanzaStatusCodeMixed,
+					Message: "different across repos",
+				},
+				Repos: []PgbackrestRepo{
+					{
+						Key: 1,
+						Status: PgbackrestStanzaStatus{
+							Code:    StanzaStatusCodeOk,
+							Message: "ok",
+						},
+					},
+					{
+						Key: 2,
+						Status: PgbackrestStanzaStatus{
+							Code:    99,
+							Message: "other",
+						},
+					},
+				},
+			}
+
+			Expect(c.DescribeStatus()).To(Equal(
+				`stanza status 4 ("different across repos"); repositories: repo1=0 ("ok"), repo2=99 ("other")`,
+			))
+		})
+	})
+
 	// It("can find the closest backup info when there is one", func() {
 	// 	recoveryTarget := &v1.RecoveryTarget{TargetTime: time.Now().Format("2006-01-02 15:04:04")}
 	// 	closestBackupInfo, err := catalog.FindBackupInfo(recoveryTarget)
@@ -303,93 +492,3 @@ var _ = Describe("pgbackrest info parsing", func() {
 	// 	Expect(BackupInfo.ID).To(Equal("202101011200"))
 	// })
 })
-
-// var _ = Describe("pgbackrest info --set parsing", func() {
-// 	const barmanCloudShowOutput = `{
-// 		"cloud":{
-//             "backup_label": null,
-//             "begin_offset": 40,
-//             "begin_time": "Tue Jan 19 03:14:08 2038",
-//             "begin_wal": "000000010000000000000002",
-//             "begin_xlog": "0/2000028",
-//             "compression": null,
-//             "config_file": "/pgdata/location/postgresql.conf",
-//             "copy_stats": null,
-//             "deduplicated_size": null,
-//             "end_offset": 184,
-//             "end_time": "Tue Jan 19 04:14:08 2038",
-//             "end_wal": "000000010000000000000004",
-//             "end_xlog": "0/20000B8",
-//             "error": null,
-//             "hba_file": "/pgdata/location/pg_hba.conf",
-//             "ident_file": "/pgdata/location/pg_ident.conf",
-//             "included_files": null,
-//             "mode": "concurrent",
-//             "pgdata": "/pgdata/location",
-//             "server_name": "main",
-//             "size": null,
-//             "snapshots_info": {
-//                 "provider": "gcp",
-//                 "provider_info": {
-//                     "project": "test_project"
-//                 },
-//                 "snapshots": [
-//                     {
-//                         "mount": {
-//                             "mount_options": "rw,noatime",
-//                             "mount_point": "/opt/disk0"
-//                         },
-//                         "provider": {
-//                             "device_name": "dev0",
-//                             "snapshot_name": "snapshot0",
-//                             "snapshot_project": "test_project"
-//                         }
-//                     },
-//                     {
-//                         "mount": {
-//                             "mount_options": "rw",
-//                             "mount_point": "/opt/disk1"
-//                         },
-//                         "provider": {
-//                             "device_name": "dev1",
-//                             "snapshot_name": "snapshot1",
-//                             "snapshot_project": "test_project"
-//                         }
-//                     }
-//                 ]
-//             },
-//             "status": "DONE",
-//             "systemid": "6885668674852188181",
-//             "tablespaces": [
-//                 ["tbs1", 16387, "/fake/location"],
-//                 ["tbs2", 16405, "/another/location"]
-//             ],
-//             "timeline": 1,
-//             "version": 150000,
-//             "xlog_segment_size": 16777216,
-//             "backup_id": "20201020T115231"
-//         }
-// }`
-
-// 	It("must parse a correct output", func() {
-// 		result, err := NewSingleBackupCatalogFromPgbackrestInfo(barmanCloudShowOutput)
-// 		Expect(err).ToNot(HaveOccurred())
-// 		Expect(result).ToNot(BeNil())
-// 		Expect(result.ID).To(Equal("20201020T115231"))
-// 		Expect(result.SystemID).To(Equal("6885668674852188181"))
-// 		Expect(result.BeginTimeString).To(Equal("Tue Jan 19 03:14:08 2038"))
-// 		Expect(result.EndTimeString).To(Equal("Tue Jan 19 04:14:08 2038"))
-// 		Expect(result.BeginTime).To(BeTemporally("==", time.Date(
-// 			2038, 1, 19,
-// 			3, 14, 8,
-// 			0,
-// 			time.UTC,
-// 		)))
-// 		Expect(result.EndTime).To(BeTemporally("==", time.Date(
-// 			2038, 1, 19,
-// 			4, 14, 8,
-// 			0,
-// 			time.UTC,
-// 		)))
-// 	})
-// })

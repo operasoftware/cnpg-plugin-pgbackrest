@@ -147,16 +147,16 @@ func (b BackupServiceImplementation) Backup(
 		return nil, err
 	}
 
-	contextLogger.Info("Backup completed", "backup", executedBackupInfo.Backups[0].ID)
+	contextLogger.Info("Backup completed", "backup", executedBackupInfo.ID)
 	return &backup.BackupResult{
-		BackupId:   executedBackupInfo.Backups[0].ID,
-		BackupName: executedBackupInfo.Backups[0].Annotations[catalog.BackupNameAnnotation],
-		StartedAt:  executedBackupInfo.Backups[0].Time.Start,
-		StoppedAt:  executedBackupInfo.Backups[0].Time.Stop,
-		BeginWal:   executedBackupInfo.Backups[0].WAL.Start,
-		EndWal:     executedBackupInfo.Backups[0].WAL.Stop,
-		BeginLsn:   executedBackupInfo.Backups[0].LSN.Start,
-		EndLsn:     executedBackupInfo.Backups[0].LSN.Stop,
+		BackupId:   executedBackupInfo.ID,
+		BackupName: executedBackupInfo.Annotations[catalog.BackupNameAnnotation],
+		StartedAt:  executedBackupInfo.Time.Start,
+		StoppedAt:  executedBackupInfo.Time.Stop,
+		BeginWal:   executedBackupInfo.WAL.Start,
+		EndWal:     executedBackupInfo.WAL.Stop,
+		BeginLsn:   executedBackupInfo.LSN.Start,
+		EndLsn:     executedBackupInfo.LSN.Stop,
 		InstanceId: b.InstanceName,
 		Online:     true,
 		Metadata: newBackupResultMetadata(
