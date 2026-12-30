@@ -337,7 +337,7 @@ func (w WALServiceImplementation) restoreFromPgbackrestArchive(
 	// Step 1: keep the WAL files after this one downloading into the spool in the background,
 	// so that they are ready when PostgreSQL asks for them. This runs on every call, also when
 	// the file is in the spool, to move the prefetch forward as PostgreSQL does.
-	prefetch, err := walsToPrefetch(walName, pgbackrestConfiguration.Wal, controlledPromotion)
+	prefetch, err := w.prefetchForRestore(cluster, walName, pgbackrestConfiguration.Wal, controlledPromotion)
 	if err != nil {
 		return fmt.Errorf("while generating the list of WAL files to restore: %w", err)
 	}
@@ -478,6 +478,25 @@ func isStreamingAvailable(cluster *cnpgv1.Cluster, podName string) bool {
 
 	// Primary, we do not replicate from nobody
 	return false
+}
+
+// During a planned switchover the target normally reaches the end of the old
+// timeline over streaming replication. Keep fetching what PostgreSQL requests,
+// but do not fan out archive lookups for later segments on that timeline.
+func (w WALServiceImplementation) prefetchForRestore(
+	cluster *cnpgv1.Cluster,
+	walName string,
+	configuration *pgbackrestApi.WalBackupConfiguration,
+	controlledPromotion bool,
+) (pgbackrestRestorer.Prefetch, error) {
+	status := &cluster.Status
+	if !controlledPromotion && status.Phase == cnpgv1.PhaseSwitchover &&
+		status.CurrentPrimary != "" && status.CurrentPrimary != status.TargetPrimary &&
+		w.InstanceName != "" && status.TargetPrimary == w.InstanceName && !cluster.IsReplica() {
+		// Pass an empty window to Prefetch so it also drops any pending work.
+		configuration = nil
+	}
+	return walsToPrefetch(walName, configuration, controlledPromotion)
 }
 
 // walsToPrefetch returns what to prefetch into the spool for a request of walName: the next

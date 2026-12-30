@@ -17,10 +17,12 @@ limitations under the License.
 package common
 
 import (
-	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
+	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
 
 	pgbackrestApi "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/api"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
 var _ = Describe("walsToPrefetch", func() {
@@ -50,5 +52,59 @@ var _ = Describe("walsToPrefetch", func() {
 			&pgbackrestApi.WalBackupConfiguration{MaxParallel: 4, ExtraPrefetch: 12}, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(prefetch.WALs).To(BeEmpty())
+	})
+})
+
+var _ = Describe("prefetchForRestore", func() {
+	const walName = "000000010000000000000010"
+	var cluster *cnpgv1.Cluster
+	var configuration *pgbackrestApi.WalBackupConfiguration
+	var service WALServiceImplementation
+
+	BeforeEach(func() {
+		cluster = &cnpgv1.Cluster{}
+		cluster.Status.Phase = cnpgv1.PhaseSwitchover
+		cluster.Status.CurrentPrimary = "db-1"
+		cluster.Status.TargetPrimary = "db-2"
+		service = WALServiceImplementation{InstanceName: "db-2"}
+		configuration = &pgbackrestApi.WalBackupConfiguration{MaxParallel: 32, ExtraPrefetch: 4}
+	})
+
+	It("disables lookahead only while this instance is the switchover target", func() {
+		p, err := service.prefetchForRestore(cluster, walName, configuration, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(p.WALs).To(BeEmpty())
+		Expect(p.Parallel).To(Equal(1))
+
+		cluster.Status.CurrentPrimary = cluster.Status.TargetPrimary
+		p, err = service.prefetchForRestore(cluster, walName, configuration, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(p.WALs).To(HaveLen(35))
+		Expect(p.Parallel).To(Equal(32))
+	})
+
+	DescribeTable("preserves the configured window",
+		func(change func(*cnpgv1.Cluster)) {
+			change(cluster)
+			p, err := service.prefetchForRestore(cluster, walName, configuration, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(p.WALs).To(HaveLen(35))
+		},
+		Entry("for a different target", func(c *cnpgv1.Cluster) { c.Status.TargetPrimary = "db-3" }),
+		Entry("during failover", func(c *cnpgv1.Cluster) { c.Status.Phase = cnpgv1.PhaseFailOver }),
+		Entry("during recovery", func(c *cnpgv1.Cluster) { c.Status.CurrentPrimary = "" }),
+		Entry("on a replica cluster", func(c *cnpgv1.Cluster) {
+			c.Spec.ReplicaCluster = &cnpgv1.ReplicaClusterConfiguration{Primary: "upstream", Self: "downstream"}
+		}),
+	)
+
+	It("preserves lookahead and partial WAL handling for a controlled promotion", func() {
+		p, err := service.prefetchForRestore(cluster, walName, configuration, true)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(p.WALs).To(HaveLen(35))
+
+		p, err = service.prefetchForRestore(cluster, walName, nil, true)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(p.WALs).To(ConsistOf(walName + ".partial"))
 	})
 })

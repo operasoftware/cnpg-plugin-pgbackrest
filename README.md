@@ -406,6 +406,13 @@ wait in the spool directory on the pod's ephemeral storage, up to
 `maxParallel - 1 + extraPrefetch` WAL segments, so leave room for them if you
 set `ephemeralVolumesSizeLimit` on the cluster.
 
+During a planned switch to a new primary, the target usually reaches the end
+of the old timeline through streaming replication. While the cluster reports
+`Switchover in progress` and the primary change is pending, the target only
+fetches files that PostgreSQL requests. If it needs to catch up from the
+archive, it reads those segments one at a time. Other instances, replica
+clusters and automatic promotion after a failure keep the configured window.
+
 ### Configuring Replica Clusters
 
 You can set up a distributed topology by combining the previously defined
