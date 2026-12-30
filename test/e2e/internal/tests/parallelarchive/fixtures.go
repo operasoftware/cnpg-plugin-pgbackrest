@@ -20,6 +20,7 @@ import (
 	cloudnativepgv1 "github.com/cloudnative-pg/api/pkg/api/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	pluginPgbackrestV1 "github.com/operasoftware/cnpg-plugin-pgbackrest/api/v1"
 	"github.com/operasoftware/cnpg-plugin-pgbackrest/test/e2e/internal/objectstore"
@@ -68,7 +69,8 @@ func createClusterWithArchive(namespace, clusterName, archiveName string) *cloud
 			ImagePullPolicy: corev1.PullAlways,
 			Plugins: []cloudnativepgv1.PluginConfiguration{
 				{
-					Name: "pgbackrest.cnpg.opera.com",
+					Name:          "pgbackrest.cnpg.opera.com",
+					IsWALArchiver: ptr.To(true),
 					Parameters: map[string]string{
 						"pgbackrestObjectName": archiveName,
 					},
