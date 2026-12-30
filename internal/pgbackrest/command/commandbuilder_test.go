@@ -173,3 +173,14 @@ var _ = Describe("PgbackrestRetention", func() {
 				))
 	})
 })
+
+var _ = Describe("Stanza", func() {
+	It("prefers the stanza of the Archive over the one of the Cluster", func() {
+		configuration := &pgbackrestApi.PgbackrestConfiguration{}
+		Expect(configuration.EffectiveStanza("cluster-name")).To(Equal("cluster-name"))
+
+		configuration.Stanza = "custom"
+		Expect(configuration.EffectiveStanza("cluster-name")).To(Equal("custom"))
+	})
+
+})

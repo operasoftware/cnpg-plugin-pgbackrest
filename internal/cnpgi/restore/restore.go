@@ -114,7 +114,7 @@ func (impl JobHookImpl) Restore(
 		impl.Client,
 		configuration.Cluster,
 		&recoveryArchive.Spec.Configuration,
-		configuration.RecoveryStanza,
+		recoveryArchive.Spec.Configuration.EffectiveStanza(configuration.RecoveryStanza),
 	)
 	if err != nil {
 		return nil, err
@@ -248,7 +248,8 @@ func (impl *JobHookImpl) checkBackupDestination(
 	}
 
 	if utils.IsEmptyWalArchiveCheckEnabled(&cluster.ObjectMeta) {
-		err := walArchiver.CheckWalArchiveDestination(ctx, pgbackrestConfiguration, stanza, env)
+		err := walArchiver.CheckWalArchiveDestination(
+			ctx, pgbackrestConfiguration, pgbackrestConfiguration.EffectiveStanza(stanza), env)
 		if errors.Is(err, pgbackrestArchiver.ErrStanzaMissing) {
 			// A reachable but not-yet-created stanza is a legitimate empty destination for
 			// a cluster about to start archiving; treat it as OK.
