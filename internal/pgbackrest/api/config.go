@@ -380,8 +380,11 @@ type PgbackrestConfiguration struct {
 	// +optional
 	Restore *DataRestoreConfiguration `json:"restore,omitempty"`
 
-	// Compress a WAL file before sending it to the object store. Available
-	// options are empty string (no compression, default), `gz`, `bz2`, `lz4` or 'zst'.
+	// Compression applied by pgBackRest to base backups and to WAL files before
+	// sending them to the object store. Available values are `gz`, `bz2`, `lz4`
+	// and `zst`. When unset, pgBackRest uses its own default (`gz`). When set, do not also
+	// pass `compress-type` as a backup parameter: pgBackRest rejects an option
+	// given twice.
 	// +kubebuilder:validation:Enum=gz;bz2;lz4;zst
 	// +optional
 	Compression CompressionType `json:"compression,omitempty"`

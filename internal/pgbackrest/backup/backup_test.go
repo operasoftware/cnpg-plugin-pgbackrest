@@ -18,6 +18,7 @@ limitations under the License.
 package backup
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -144,4 +145,21 @@ var _ = Describe("GetPgbackrestBackupOptions", func() {
 				ContainSubstring(" --repo1-retention-history 9"),
 			)
 	})
+})
+
+var _ = Describe("Backup compression", func() {
+	configuration := &pgbackrestApi.PgbackrestConfiguration{Compression: pgbackrestApi.CompressionTypeZstd}
+
+	options := func(ctx context.Context) string {
+		backupConfig := cnpgApiV1.BackupPluginConfiguration{Name: metadata.PluginName}
+		result, err := NewBackupCommand(configuration, &backupConfig, "/pg/data").
+			GetPgbackrestBackupOptions(ctx, "test-backup", "cluster-name")
+		Expect(err).ToNot(HaveOccurred())
+		return strings.Join(result, " ")
+	}
+
+	It("applies without a data section", func(ctx SpecContext) {
+		Expect(options(ctx)).To(ContainSubstring("--compress-type zst"))
+	})
+
 })
