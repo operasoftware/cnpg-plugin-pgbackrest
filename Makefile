@@ -169,7 +169,7 @@ CONTROLLER_TOOLS_VERSION ?= v0.23.0
 ENVTEST_VERSION ?= v0.25.3
 # Kept in sync with Taskfile by renovate.
 # renovate: datasource=github-tags depName=golangci/golangci-lint versioning=semver
-GOLANGCI_LINT_VERSION ?= v2.15.0
+GOLANGCI_LINT_VERSION ?= v2.16.0
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
