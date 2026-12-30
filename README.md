@@ -406,12 +406,12 @@ wait in the spool directory on the pod's ephemeral storage, up to
 `maxParallel - 1 + extraPrefetch` WAL segments, so leave room for them if you
 set `ephemeralVolumesSizeLimit` on the cluster.
 
-During a planned switch to a new primary, the target usually reaches the end
-of the old timeline through streaming replication. While the cluster reports
-`Switchover in progress` and the primary change is pending, the target only
-fetches files that PostgreSQL requests. If it needs to catch up from the
-archive, it reads those segments one at a time. Other instances, replica
-clusters and automatic promotion after a failure keep the configured window.
+During a planned switchover, the target waits until it restores the requested
+WAL segment from the archive or the spool before prefetching the next segments.
+If the segment is missing, repeated requests at the end of the old timeline
+do not start more downloads. A successful restore opens the configured window
+so a lagging target can catch up in parallel. Other instances, replica clusters
+and automatic failover keep their usual prefetch behavior.
 
 ### Configuring Replica Clusters
 

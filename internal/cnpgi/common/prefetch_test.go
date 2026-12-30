@@ -17,8 +17,13 @@ limitations under the License.
 package common
 
 import (
+	"os"
+	"path/filepath"
+	"time"
+
 	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
 
+	pgbackrestv1 "github.com/operasoftware/cnpg-plugin-pgbackrest/api/v1"
 	pgbackrestApi "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/api"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -55,10 +60,8 @@ var _ = Describe("walsToPrefetch", func() {
 	})
 })
 
-var _ = Describe("prefetchForRestore", func() {
-	const walName = "000000010000000000000010"
+var _ = Describe("WAL prefetch during switchover", func() {
 	var cluster *cnpgv1.Cluster
-	var configuration *pgbackrestApi.WalBackupConfiguration
 	var service WALServiceImplementation
 
 	BeforeEach(func() {
@@ -67,28 +70,20 @@ var _ = Describe("prefetchForRestore", func() {
 		cluster.Status.CurrentPrimary = "db-1"
 		cluster.Status.TargetPrimary = "db-2"
 		service = WALServiceImplementation{InstanceName: "db-2"}
-		configuration = &pgbackrestApi.WalBackupConfiguration{MaxParallel: 32, ExtraPrefetch: 4}
 	})
 
-	It("disables lookahead only while this instance is the switchover target", func() {
-		p, err := service.prefetchForRestore(cluster, walName, configuration, false)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(p.WALs).To(BeEmpty())
-		Expect(p.Parallel).To(Equal(1))
+	It("defers prefetch only while the primary change is pending", func() {
+		Expect(service.isSwitchoverTarget(cluster, false)).To(BeTrue())
+		Expect(service.isSwitchoverTarget(cluster, true)).To(BeFalse())
 
 		cluster.Status.CurrentPrimary = cluster.Status.TargetPrimary
-		p, err = service.prefetchForRestore(cluster, walName, configuration, false)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(p.WALs).To(HaveLen(35))
-		Expect(p.Parallel).To(Equal(32))
+		Expect(service.isSwitchoverTarget(cluster, false)).To(BeFalse())
 	})
 
-	DescribeTable("preserves the configured window",
+	DescribeTable("keeps eager prefetch",
 		func(change func(*cnpgv1.Cluster)) {
 			change(cluster)
-			p, err := service.prefetchForRestore(cluster, walName, configuration, false)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(p.WALs).To(HaveLen(35))
+			Expect(service.isSwitchoverTarget(cluster, false)).To(BeFalse())
 		},
 		Entry("for a different target", func(c *cnpgv1.Cluster) { c.Status.TargetPrimary = "db-3" }),
 		Entry("during failover", func(c *cnpgv1.Cluster) { c.Status.Phase = cnpgv1.PhaseFailOver }),
@@ -98,13 +93,64 @@ var _ = Describe("prefetchForRestore", func() {
 		}),
 	)
 
-	It("preserves lookahead and partial WAL handling for a controlled promotion", func() {
-		p, err := service.prefetchForRestore(cluster, walName, configuration, true)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(p.WALs).To(HaveLen(35))
-
-		p, err = service.prefetchForRestore(cluster, walName, nil, true)
+	It("preserves the partial WAL lookup for a controlled promotion", func() {
+		const walName = "000000010000000000000010"
+		p, err := walsToPrefetch(walName, nil, true)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(p.WALs).To(ConsistOf(walName + ".partial"))
+	})
+
+	Context("on the switchover target", func() {
+		const (
+			first  = "000000010000000000000010"
+			second = "000000010000000000000011"
+			third  = "000000010000000000000012"
+		)
+		var calls string
+		var archive pgbackrestv1.Archive
+
+		BeforeEach(func() {
+			dir := GinkgoT().TempDir()
+			calls = filepath.Join(dir, "calls")
+			service.SpoolDirectory = GinkgoT().TempDir()
+			archive.Spec.Configuration.Wal = &pgbackrestApi.WalBackupConfiguration{MaxParallel: 2}
+			GinkgoT().Setenv("CALLS", calls)
+			GinkgoT().Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			const fake = `#!/bin/sh
+while [ "$#" -gt 3 ]; do shift; done
+echo "$2" >> "$CALLS"
+case "$2" in
+  *20) exit 1 ;;
+  *30) exit 2 ;;
+esac
+echo "$2" > "$3"
+`
+			Expect(os.WriteFile(filepath.Join(dir, "pgbackrest"), []byte(fake), 0o755)).To(Succeed()) //nolint:gosec
+		})
+
+		restore := func(ctx SpecContext, name string) error {
+			dest := filepath.Join(GinkgoT().TempDir(), "RECOVERYXLOG")
+			return service.restoreFromPgbackrestArchive(ctx, cluster, &archive, "db", name, dest, false)
+		}
+
+		It("does not prefetch on repeated misses, errors or a successful history lookup", func(ctx SpecContext) {
+			const missing = "000000010000000000000020"
+			const failed = "000000010000000000000030"
+			Expect(restore(ctx, missing)).To(MatchError(newWALNotFoundError()))
+			Expect(restore(ctx, missing)).To(MatchError(newWALNotFoundError()))
+			Expect(restore(ctx, failed)).To(HaveOccurred())
+			Expect(restore(ctx, "00000002.history")).To(Succeed())
+			Consistently(func() ([]byte, error) { return os.ReadFile(calls) }).
+				WithTimeout(200 * time.Millisecond).
+				Should(BeEquivalentTo(missing + "\n" + missing + "\n" + failed + "\n00000002.history\n"))
+		})
+
+		It("advances the window after both an archive hit and a spool hit", func(ctx SpecContext) {
+			Expect(restore(ctx, first)).To(Succeed())
+			Eventually(filepath.Join(service.SpoolDirectory, second)).Should(BeAnExistingFile())
+			Expect(restore(ctx, second)).To(Succeed())
+			Eventually(filepath.Join(service.SpoolDirectory, third)).Should(BeAnExistingFile())
+			Expect(os.ReadFile(calls)).To(BeEquivalentTo(first + "\n" + second + "\n" + third + "\n"))
+		})
 	})
 })
