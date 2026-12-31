@@ -30,6 +30,7 @@ hostpath
 https
 imagePullPolicy
 io
+isWALArchiver
 kubectl
 kubernetes
 minio
