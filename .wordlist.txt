@@ -1,9 +1,12 @@
 Azurite
+CNPG
 CloudNativePG
 Gi
+Grafana
 IfNotPresent
 MinIO
 PITR
+Prometheus
 TODO
 TLS
 WAL
@@ -23,6 +26,7 @@ codebase
 csi
 customresourcedefinition
 externalClusters
+failover
 gcs
 gf
 github

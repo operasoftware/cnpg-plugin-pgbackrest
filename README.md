@@ -32,6 +32,7 @@ The features provided by this plugin are:
 - Point-in-Time Recovery (PITR)
 - Replica Clusters
 - Client-side encryption of both backups and WAL archives
+- Prometheus metrics compatible with [pgbackrest_exporter](https://github.com/woblerr/pgbackrest_exporter)
 
 > [!WARNING]
 > While all data necessary to use various restore modes in pgbackrest is properly stored
@@ -55,7 +56,7 @@ Known missing features:
 
 To use this plugin, ensure the following prerequisites are met:
 
-- [**CloudNativePG**](https://cloudnative-pg.io) version **1.25** or newer.
+- [**CloudNativePG**](https://cloudnative-pg.io) version **1.25** or newer (**1.27** or newer for CNPG-I plugin metrics).
 - [**cert-manager**](https://cert-manager.io/) for enabling **TLS communication** between the plugin and the operator.
 
 ## Installation
@@ -206,6 +207,9 @@ spec:
         memory: "2Gi"
         cpu: "2"
     catalogMaintenanceIntervalSeconds: 1800
+  metrics:
+    enabled: true
+    collectionInterval: 60
 ```
 
 > [!IMPORTANT]
@@ -236,6 +240,49 @@ matches and all repositories are reported as readable.
 > Only `Backup` objects labeled `cnpg.io/cluster=<cluster>` are considered. Both
 > `ScheduledBackup` and `kubectl cnpg backup` set the label; a hand-applied `Backup`
 > manifest without it is never cleaned up. Failed backups are left untouched.
+
+### Monitoring and Metrics
+
+On **CloudNativePG 1.27 or newer**, the plugin exposes Prometheus metrics on the PostgreSQL
+pod metrics endpoint (`:9187/metrics`) through the CNPG-I Metrics interface. The metric names,
+labels, and values match [pgbackrest_exporter](https://github.com/woblerr/pgbackrest_exporter),
+so the core panels of
+[Grafana Dashboard 17709](https://grafana.com/grafana/dashboards/17709-pgbackrest-exporter-dashboard/)
+work without changes.
+
+Metrics collection is enabled by default and runs in the background every 60 seconds. You can
+tune the interval (minimum `15` seconds) or opt out if you run a standalone collector by
+configuring `spec.metrics` on the `Archive`:
+
+```yaml
+spec:
+  metrics:
+    enabled: true
+    collectionInterval: 60
+```
+
+Changes to `spec.metrics` on a live `Archive` are picked up automatically within about
+30 seconds.
+
+Only the current primary pod collects and exposes `pgbackrest_*` metrics, and only when the
+plugin is enabled in `.spec.plugins` with `pgbackrestObjectName`. Standby pods short-circuit
+without querying object storage, which avoids duplicate time series and extra API requests.
+During a failover, the promoted primary starts collecting metrics automatically. Recovery-only
+clusters and replica clusters that only reference the plugin under `.spec.externalClusters` do
+not emit metrics.
+
+> [!note]
+>
+> A few behavioral details differ from a standalone `pgbackrest_exporter` deployment:
+>
+> - `pgbackrest_exporter_status` always uses the cluster stanza name as its `stanza` label
+>   rather than `all-stanzas`.
+> - Lock and byte-progress metrics read the local lock directory of the primary sidecar
+>   (`/controller/tmp/pgbackrest`). Primary backups report live byte progress, while bootstrap
+>   restores run before a primary metrics endpoint is active.
+> - Optional `pgbackrest_exporter` metrics that require extra per-backup queries
+>   (`pgbackrest_backup_databases` and `pgbackrest_backup_last_databases`) as well as
+>   `pgbackrest_exporter_build_info` are not exposed.
 
 ### Configuring WAL Archiving
 

@@ -1,6 +1,7 @@
 /*
 Copyright The CloudNativePG Contributors
 Copyright 2025, Opera Norway AS
+Copyright 2026, Opera Norway AS
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -65,6 +66,13 @@ func (i IdentityImplementation) GetPluginCapabilities(
 				Type: &identity.PluginCapability_Service_{
 					Service: &identity.PluginCapability_Service{
 						Type: identity.PluginCapability_Service_TYPE_RESTORE_JOB,
+					},
+				},
+			},
+			{
+				Type: &identity.PluginCapability_Service_{
+					Service: &identity.PluginCapability_Service{
+						Type: identity.PluginCapability_Service_TYPE_METRICS,
 					},
 				},
 			},

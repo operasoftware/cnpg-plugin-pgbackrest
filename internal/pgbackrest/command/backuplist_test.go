@@ -135,6 +135,7 @@ var _ = Describe("GetBackupByAnnotatedName", func() {
 
 		invocations := readCalls()
 		Expect(invocations).To(HaveLen(1))
+		Expect(invocations[0]).To(ContainSubstring("--lock-path " + DefaultLockPath))
 		Expect(invocations[0]).ToNot(ContainSubstring("--set"))
 	})
 

@@ -1,6 +1,7 @@
 /*
 Copyright The CloudNativePG Contributors
 Copyright 2025, Opera Norway AS
+Copyright 2026, Opera Norway AS
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -132,7 +133,10 @@ var _ = Describe("pgbackrest info parsing", func() {
 		Expect(result.Backups[0].ID).To(Equal("20250331-142029F"))
 		Expect(result.Backups[0].Time.Start).To(Equal(int64(1743430829)))
 		Expect(result.Backups[0].Time.Stop).To(Equal(int64(1743430841)))
+		Expect(result.Backups[0].Database.RepoKey).To(Equal(1))
+		Expect(result.Databases[0].RepoKey).To(Equal(1))
 		Expect(result.Databases[0].SystemID).To(Equal(int64(7487970936345972767)))
+		Expect(result.DatabaseVersion(1, 1)).To(Equal("17"))
 	})
 
 	It("must extract the latest backup id", func() {
