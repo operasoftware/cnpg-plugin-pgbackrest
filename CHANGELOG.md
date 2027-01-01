@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.11.0](https://github.com/operasoftware/cnpg-plugin-pgbackrest/compare/v0.10.0...v0.11.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* when `spec.configuration.compression` is set, remove `compress-type` from the backup parameters (Backup and ScheduledBackup), otherwise pgBackRest rejects the repeated option and the backup fails. Archives without a `data` section now compress base backups with the requested algorithm.
+
+### Features
+
+* Add sidecarImage plugin parameter ([9479c6a](https://github.com/operasoftware/cnpg-plugin-pgbackrest/commit/9479c6a64cd6eb1b41717d82507135d75a14a6af))
+
+
+### Bug Fixes
+
+* Apply compression when the Archive has no data section ([#191](https://github.com/operasoftware/cnpg-plugin-pgbackrest/issues/191)) ([8703bc3](https://github.com/operasoftware/cnpg-plugin-pgbackrest/commit/8703bc322e50c6d67d087a5b6c6b246a60966071))
+* **deps:** Update all non-major go dependencies ([#203](https://github.com/operasoftware/cnpg-plugin-pgbackrest/issues/203)) ([4a115ff](https://github.com/operasoftware/cnpg-plugin-pgbackrest/commit/4a115ff247b09e034d14991e966a581c64a920ce))
+* **deps:** Update module github.com/onsi/ginkgo/v2 to v2.40.4 ([#205](https://github.com/operasoftware/cnpg-plugin-pgbackrest/issues/205)) ([ac89944](https://github.com/operasoftware/cnpg-plugin-pgbackrest/commit/ac899449f96bece989f7d996a56c2d423cf2431c))
+* **deps:** Update module sigs.k8s.io/controller-runtime to v0.25.3 ([#199](https://github.com/operasoftware/cnpg-plugin-pgbackrest/issues/199)) ([0f73503](https://github.com/operasoftware/cnpg-plugin-pgbackrest/commit/0f73503abda783fd23d0f7f7683e77be44d4a98b))
+* Handle missing annotated backups gracefully ([6014614](https://github.com/operasoftware/cnpg-plugin-pgbackrest/commit/601461422932dade2cd1980364a3525a79ca1a80))
+* Mark pgBackRest as the WAL archiver in examples and e2e tests ([#207](https://github.com/operasoftware/cnpg-plugin-pgbackrest/issues/207)) ([5f8e1d5](https://github.com/operasoftware/cnpg-plugin-pgbackrest/commit/5f8e1d588e5de2df54e82d3d63d49ed6b32d2dfe))
+* Restore on PostgreSQL &lt; 17 with a read-only postgresql.auto.conf ([34d72c1](https://github.com/operasoftware/cnpg-plugin-pgbackrest/commit/34d72c12a96e2ad0071dd87e15474933770812da))
+
 ## [0.10.0](https://github.com/operasoftware/cnpg-plugin-pgbackrest/compare/v0.9.0...v0.10.0) (2026-11-09)
 
 
