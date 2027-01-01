@@ -334,15 +334,20 @@ func (w WALServiceImplementation) restoreFromPgbackrestArchive(
 		return fmt.Errorf("while creating the restorer: %w", err)
 	}
 
-	// Step 1: keep the WAL files after this one downloading into the spool in the background,
-	// so that they are ready when PostgreSQL asks for them. This runs on every call, also when
-	// the file is in the spool, to move the prefetch forward as PostgreSQL does.
+	// Step 1: normally start prefetching before checking the spool. On the switchover
+	// target, wait for a successful restore before looking beyond the requested WAL.
 	prefetch, err := walsToPrefetch(walName, pgbackrestConfiguration.Wal, controlledPromotion)
 	if err != nil {
 		return fmt.Errorf("while generating the list of WAL files to restore: %w", err)
 	}
 	prefetch.Options = options
-	walRestorer.Prefetch(ctx, prefetch)
+	beforeRestore := prefetch
+	deferPrefetch := len(prefetch.WALs) > 0 && w.isSwitchoverTarget(cluster, controlledPromotion)
+	if deferPrefetch {
+		// Drop queued work but keep the options for the foreground archive-get.
+		beforeRestore.WALs = nil
+	}
+	walRestorer.Prefetch(ctx, beforeRestore)
 
 	// Step 2: check if this WAL file is already in the spool, or being prefetched there
 	var wasInSpool bool
@@ -353,6 +358,9 @@ func (w WALServiceImplementation) restoreFromPgbackrestArchive(
 		return fmt.Errorf("while restoring a file from the spool directory: %w", err)
 	}
 	if wasInSpool {
+		if deferPrefetch {
+			walRestorer.Prefetch(ctx, prefetch)
+		}
 		contextLogger.Info("Restored WAL file from spool (parallel)",
 			"walName", walName,
 		)
@@ -369,7 +377,7 @@ func (w WALServiceImplementation) restoreFromPgbackrestArchive(
 	// Step 3: restore the requested WAL file. PostgreSQL gets its answer as soon as the file
 	// is restored or known to be missing, while the prefetch goes on in the background.
 	downloadStartTime := time.Now()
-	prefetching, err := walRestorer.RestoreWithPrefetch(ctx, walName, destinationPath, prefetch)
+	prefetching, err := walRestorer.RestoreWithPrefetch(ctx, walName, destinationPath, beforeRestore)
 	if err != nil {
 		// The failure has already been logged in walRestorer.RestoreWithPrefetch method
 		if errors.Is(err, pgbackrestRestorer.ErrWALNotFound) {
@@ -377,6 +385,10 @@ func (w WALServiceImplementation) restoreFromPgbackrestArchive(
 		}
 
 		return err
+	}
+
+	if deferPrefetch {
+		prefetching = walRestorer.Prefetch(ctx, prefetch)
 	}
 
 	contextLogger.Info("WAL restore command completed (parallel)",
@@ -478,6 +490,14 @@ func isStreamingAvailable(cluster *cnpgv1.Cluster, podName string) bool {
 
 	// Primary, we do not replicate from nobody
 	return false
+}
+
+// A planned switchover target often probes the end of the old timeline repeatedly.
+func (w WALServiceImplementation) isSwitchoverTarget(cluster *cnpgv1.Cluster, controlledPromotion bool) bool {
+	status := &cluster.Status
+	return !controlledPromotion && status.Phase == cnpgv1.PhaseSwitchover &&
+		status.CurrentPrimary != "" && status.CurrentPrimary != status.TargetPrimary &&
+		w.InstanceName != "" && status.TargetPrimary == w.InstanceName && !cluster.IsReplica()
 }
 
 // walsToPrefetch returns what to prefetch into the spool for a request of walName: the next

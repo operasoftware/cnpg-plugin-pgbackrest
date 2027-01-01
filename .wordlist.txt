@@ -23,6 +23,7 @@ codebase
 csi
 customresourcedefinition
 externalClusters
+failover
 gcs
 gf
 github
@@ -44,6 +45,8 @@ pgBackRest
 pgbackrestArchive
 pluginConfiguration
 postgresql
+prefetch
+prefetching
 primaryUpdateStrategy
 rbac
 rc

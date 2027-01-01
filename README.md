@@ -412,6 +412,13 @@ wait in the spool directory on the pod's ephemeral storage, up to
 `maxParallel - 1 + extraPrefetch` WAL segments, so leave room for them if you
 set `ephemeralVolumesSizeLimit` on the cluster.
 
+During a planned switchover, the target waits until it restores the requested
+WAL segment from the archive or the spool before prefetching the next segments.
+If the segment is missing, repeated requests at the end of the old timeline
+do not start more downloads. A successful restore opens the configured window
+so a lagging target can catch up in parallel. Other instances, replica clusters
+and automatic failover keep their usual prefetch behavior.
+
 ### Configuring Replica Clusters
 
 You can set up a distributed topology by combining the previously defined
