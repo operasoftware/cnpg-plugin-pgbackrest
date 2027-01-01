@@ -1,6 +1,7 @@
 /*
 Copyright The CloudNativePG Contributors
 Copyright 2025, Opera Norway AS
+Copyright 2026, Opera Norway AS
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -25,7 +26,7 @@ import (
 )
 
 var _ = Describe("IdentityImplementation", func() {
-	It("advertises WAL, backup and restore-job services", func(ctx SpecContext) {
+	It("advertises WAL, backup, restore-job and metrics services", func(ctx SpecContext) {
 		response, err := IdentityImplementation{}.GetPluginCapabilities(ctx, &identity.GetPluginCapabilitiesRequest{})
 		Expect(err).NotTo(HaveOccurred())
 
@@ -37,6 +38,7 @@ var _ = Describe("IdentityImplementation", func() {
 			identity.PluginCapability_Service_TYPE_WAL_SERVICE,
 			identity.PluginCapability_Service_TYPE_BACKUP_SERVICE,
 			identity.PluginCapability_Service_TYPE_RESTORE_JOB,
+			identity.PluginCapability_Service_TYPE_METRICS,
 		))
 	})
 })

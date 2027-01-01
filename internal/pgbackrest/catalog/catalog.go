@@ -1,6 +1,7 @@
 /*
 Copyright The CloudNativePG Contributors
 Copyright 2025, Opera Norway AS
+Copyright 2026, Opera Norway AS
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -39,10 +40,19 @@ const (
 	BackupNameAnnotation = "cnpg-backup-name"
 )
 
-// NewCatalogFromPgbackrestInfo parses the output of pgbackrest info
-func NewCatalogFromPgbackrestInfo(rawJSON string) (*Catalog, error) {
+// ParseCatalogsFromPgbackrestInfo parses the JSON array emitted by "pgbackrest info --output=json"
+// into one Catalog per stanza.
+func ParseCatalogsFromPgbackrestInfo(rawJSON string) ([]Catalog, error) {
 	var result []Catalog
-	err := json.Unmarshal([]byte(rawJSON), &result)
+	if err := json.Unmarshal([]byte(rawJSON), &result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// NewCatalogFromPgbackrestInfo parses the output of pgbackrest info expecting a single stanza.
+func NewCatalogFromPgbackrestInfo(rawJSON string) (*Catalog, error) {
+	result, err := ParseCatalogsFromPgbackrestInfo(rawJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +311,7 @@ type PgbackrestBackupLSN struct {
 // PgbackrestBackupDatabase contains identifying metadata of the database in the stanza
 type PgbackrestBackupDatabase struct {
 	ID       int    `json:"id"`
-	RepoKey  int    `json:"repo_key"`
+	RepoKey  int    `json:"repo-key"`
 	SystemID int64  `json:"system-id,omitempty"`
 	Version  string `json:"version,omitempty"`
 }
@@ -333,18 +343,45 @@ type PgbackrestBackupTime struct {
 	Stop int64 `json:"stop"`
 }
 
+// PgbackrestToolInfo describes the pgBackRest version and repository format that created a backup.
+type PgbackrestToolInfo struct {
+	Format  int    `json:"format"`
+	Version string `json:"version"`
+}
+
+// PgbackrestRepositorySizes contains compressed repository byte counters for a backup.
+type PgbackrestRepositorySizes struct {
+	Delta    int64  `json:"delta"`
+	DeltaMap *int64 `json:"delta-map,omitempty"`
+	Size     *int64 `json:"size,omitempty"`
+	SizeMap  *int64 `json:"size-map,omitempty"`
+}
+
+// PgbackrestBackupSizes contains uncompressed database and repository byte counters for a backup.
+type PgbackrestBackupSizes struct {
+	Delta      int64                     `json:"delta"`
+	Size       int64                     `json:"size"`
+	Repository PgbackrestRepositorySizes `json:"repository"`
+}
+
 // PgbackrestBackup represent a backup as created by pgbackrest
 type PgbackrestBackup struct {
 	Annotations map[string]string `json:"annotation,omitempty"`
 
-	Time PgbackrestBackupTime       `json:"timestamp"`
-	WAL  PgbackrestBackupWALArchive `json:"archive"`
-	LSN  PgbackrestBackupLSN        `json:"lsn"`
+	Time     PgbackrestBackupTime       `json:"timestamp"`
+	WAL      PgbackrestBackupWALArchive `json:"archive"`
+	LSN      PgbackrestBackupLSN        `json:"lsn"`
+	Database PgbackrestBackupDatabase   `json:"database"`
+	Backrest PgbackrestToolInfo         `json:"backrest"`
+	Sizes    PgbackrestBackupSizes      `json:"info"`
+	HasError *bool                      `json:"error,omitempty"`
 
 	// The ID of the backup - reusing pgbackrest's label
 	ID string `json:"label"`
 	// The ID of the previous backup for incremental and differential backups
 	Prior string `json:"prior,omitempty"`
+	// Other backups referenced by this backup
+	References []string `json:"reference,omitempty"`
 
 	// Backup type
 	Type string `json:"type"`
@@ -359,6 +396,32 @@ type Catalog struct {
 	Encryption string                     `json:"cipher"`
 	Status     PgbackrestStanzaStatus     `json:"status"`
 	Repos      []PgbackrestRepo           `json:"repo"`
+}
+
+// PgbackrestOperationLock describes lock state and byte progress for an active stanza operation.
+type PgbackrestOperationLock struct {
+	Held           bool   `json:"held"`
+	TotalBytes     *int64 `json:"size,omitempty"`
+	CompletedBytes *int64 `json:"size-cplt,omitempty"`
+}
+
+// PgbackrestRepoLock describes per-repository byte progress for an active backup.
+type PgbackrestRepoLock struct {
+	Key            int   `json:"key"`
+	TotalBytes     int64 `json:"size"`
+	CompletedBytes int64 `json:"size-cplt"`
+}
+
+// PgbackrestBackupLock describes stanza backup lock state and per-repository byte progress.
+type PgbackrestBackupLock struct {
+	PgbackrestOperationLock
+	Repos []PgbackrestRepoLock `json:"repo,omitempty"`
+}
+
+// PgbackrestStanzaLocks groups active backup and restore lock states reported for a stanza.
+type PgbackrestStanzaLocks struct {
+	Backup  PgbackrestBackupLock    `json:"backup"`
+	Restore PgbackrestOperationLock `json:"restore"`
 }
 
 const (
@@ -376,10 +439,11 @@ const (
 )
 
 // PgbackrestStanzaStatus is the "status" object that "pgbackrest info" reports for a
-// stanza. Only the fields we act on are parsed; the rest of the object is ignored.
+// stanza.
 type PgbackrestStanzaStatus struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int                   `json:"code"`
+	Message string                `json:"message"`
+	Lock    PgbackrestStanzaLocks `json:"lock,omitempty"`
 }
 
 // StanzaMissing reports whether "pgbackrest info" says the stanza has not been created
@@ -388,11 +452,22 @@ func (catalog *Catalog) StanzaMissing() bool {
 	return catalog.Status.Code == StanzaStatusCodeMissing
 }
 
-// PgbackrestRepo is one of the repositories of a stanza, as "pgbackrest info" reports
-// it. Only the fields we act on are parsed.
+// DatabaseVersion returns the PostgreSQL version string recorded for (dbID, repoKey),
+// or an empty string if no matching entry exists.
+func (catalog *Catalog) DatabaseVersion(dbID, repoKey int) string {
+	for _, db := range catalog.Databases {
+		if db.ID == dbID && db.RepoKey == repoKey {
+			return db.Version
+		}
+	}
+	return ""
+}
+
+// PgbackrestRepo is one of the repositories of a stanza, as "pgbackrest info" reports it.
 type PgbackrestRepo struct {
 	// The one-based index of the repository in the pgbackrest configuration
-	Key int `json:"key"`
+	Key    int    `json:"key"`
+	Cipher string `json:"cipher,omitempty"`
 	// "pgbackrest info" does not fail when one repository cannot be read: it reports the
 	// failure here and still returns what the other repositories hold.
 	Status PgbackrestStanzaStatus `json:"status"`
@@ -442,8 +517,18 @@ func describesContent(statusCode int) bool {
 	return statusCode == StanzaStatusCodeOk || statusCode == StanzaStatusCodeNoBackup
 }
 
+// IsDone reports whether the backup has valid positive start and stop timestamps.
+func (b *PgbackrestBackup) IsDone() bool {
+	return b.Time.Start > 0 && b.Time.Stop > 0
+}
+
+// UsesBlockIncremental reports whether the backup recorded block-incremental map sizes.
+func (b *PgbackrestBackup) UsesBlockIncremental() bool {
+	return b.Sizes.Repository.SizeMap != nil && b.Sizes.Repository.DeltaMap != nil
+}
+
 func (b *PgbackrestBackup) isBackupDone() bool {
-	return b.Time.Start != 0 && b.Time.Stop != 0
+	return b.IsDone()
 }
 
 func (b *PgbackrestBackup) startTimeline() (int64, error) {

@@ -45,12 +45,32 @@ type InstanceSidecarConfiguration struct {
 	CatalogMaintenanceIntervalSeconds *int32 `json:"catalogMaintenanceIntervalSeconds,omitempty"`
 }
 
+// MetricsConfiguration defines the built-in Prometheus metrics settings for an Archive.
+type MetricsConfiguration struct {
+	// Enabled controls whether built-in pgBackRest metrics are collected and exposed.
+	// +kubebuilder:default:=true
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// CollectionInterval defines how often, in seconds, pgBackRest metrics
+	// are collected in the background.
+	// +kubebuilder:default:=60
+	// +kubebuilder:validation:Minimum=15
+	// +optional
+	CollectionInterval *int32 `json:"collectionInterval,omitempty"`
+}
+
 // ArchiveSpec defines the desired state of Archive.
 type ArchiveSpec struct {
 	Configuration pgbackrestApi.PgbackrestConfiguration `json:"configuration"`
 
 	// +optional
 	InstanceSidecarConfiguration InstanceSidecarConfiguration `json:"instanceSidecarConfiguration,omitempty"`
+
+	// Metrics configures built-in Prometheus metrics collection for this Archive.
+	// When omitted, metrics collection is enabled with a 60-second interval.
+	// +optional
+	Metrics *MetricsConfiguration `json:"metrics,omitempty"`
 }
 
 // ArchiveStatus defines the observed state of Archive.

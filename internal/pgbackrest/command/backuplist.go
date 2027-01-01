@@ -1,6 +1,7 @@
 /*
 Copyright The CloudNativePG Contributors
 Copyright 2025, Opera Norway AS
+Copyright 2026, Opera Norway AS
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -51,6 +52,10 @@ import (
 	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/pgbackrest/catalog"
 )
 
+// DefaultLockPath is the directory where pgBackRest stores stanza lock and progress files
+// inside the sidecar container.
+const DefaultLockPath = "/controller/tmp/pgbackrest"
+
 func executeQueryCommand(
 	ctx context.Context,
 	pgbackrestConfiguration *pgbackrestApi.PgbackrestConfiguration,
@@ -72,11 +77,11 @@ func executeQueryCommand(
 		return "", err
 	}
 
-	options = append(options, "--stanza", stanza)
+	options = append(options, "--stanza", stanza, "--lock-path", DefaultLockPath)
 
 	var stdoutBuffer bytes.Buffer
 	var stderrBuffer bytes.Buffer
-	cmd := exec.Command("pgbackrest", options...) // #nosec G204
+	cmd := exec.CommandContext(ctx, "pgbackrest", options...) // #nosec G204
 	cmd.Env = env
 	cmd.Stdout = &stdoutBuffer
 	cmd.Stderr = &stderrBuffer

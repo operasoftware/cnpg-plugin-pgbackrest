@@ -1,6 +1,7 @@
 /*
 Copyright The CloudNativePG Contributors
 Copyright 2025, Opera Norway AS
+Copyright 2026, Opera Norway AS
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -34,6 +35,7 @@ import (
 
 	pgbackrestv1 "github.com/operasoftware/cnpg-plugin-pgbackrest/api/v1"
 	extendedclient "github.com/operasoftware/cnpg-plugin-pgbackrest/internal/cnpgi/instance/internal/client"
+	"github.com/operasoftware/cnpg-plugin-pgbackrest/internal/cnpgi/metrics"
 )
 
 var scheme = runtime.NewScheme()
@@ -75,10 +77,16 @@ func Start(ctx context.Context) error {
 	}
 
 	customCacheClient := extendedclient.NewExtendedClient(mgr.GetClient())
+	clusterKey := types.NamespacedName{
+		Namespace: namespace,
+		Name:      clusterName,
+	}
+	metricsCollector := metrics.NewCollector(customCacheClient, podName)
 
 	if err := mgr.Add(&CNPGI{
-		Client:       customCacheClient,
-		InstanceName: podName,
+		Client:           customCacheClient,
+		InstanceName:     podName,
+		MetricsCollector: metricsCollector,
 		// TODO: improve
 		PGDataPath:     viper.GetString("pgdata"),
 		PGWALPath:      path.Join(viper.GetString("pgdata"), "pg_wal"),
@@ -90,14 +98,21 @@ func Start(ctx context.Context) error {
 	}
 
 	if err := mgr.Add(&CatalogMaintenanceRunnable{
-		Client: customCacheClient,
-		ClusterKey: types.NamespacedName{
-			Namespace: namespace,
-			Name:      clusterName,
-		},
+		Client:         customCacheClient,
+		ClusterKey:     clusterKey,
 		CurrentPodName: podName,
 	}); err != nil {
 		setupLog.Error(err, "unable to create catalog maintenance runnable")
+		return err
+	}
+
+	if err := mgr.Add(&metrics.Runnable{
+		Client:         customCacheClient,
+		ClusterKey:     clusterKey,
+		CurrentPodName: podName,
+		Collector:      metricsCollector,
+	}); err != nil {
+		setupLog.Error(err, "unable to create metrics collector runnable")
 		return err
 	}
 
