@@ -33,6 +33,7 @@ import (
 	internalCluster "github.com/operasoftware/cnpg-plugin-pgbackrest/test/e2e/internal/cluster"
 	"github.com/operasoftware/cnpg-plugin-pgbackrest/test/e2e/internal/command"
 	nmsp "github.com/operasoftware/cnpg-plugin-pgbackrest/test/e2e/internal/namespace"
+	"github.com/operasoftware/cnpg-plugin-pgbackrest/test/e2e/internal/objectstore"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -290,8 +291,8 @@ var _ = Describe("Backup and restore", func() {
 				[]string{"psql", "-tAc", "INSERT INTO pitr_test (id, data) VALUES (3, 'should_not_appear_in_pitr');"})
 			Expect(err).NotTo(HaveOccurred())
 
-			By("forcing WAL switch to ensure data is archived")
-			_, _, err = command.ExecuteInContainer(ctx,
+			By("switching WAL after the final transaction")
+			output, _, err = command.ExecuteInContainer(ctx,
 				*clientSet,
 				cfg,
 				command.ContainerLocator{
@@ -300,10 +301,18 @@ var _ = Describe("Backup and restore", func() {
 					ContainerName: "postgres",
 				},
 				nil,
-				[]string{"psql", "-tAc", "SELECT pg_switch_wal();"})
+				[]string{"psql", "-tAc", "SELECT pg_walfile_name(pg_switch_wal());"})
 			Expect(err).NotTo(HaveOccurred())
+			wal := strings.TrimSpace(output)
+			Expect(wal).To(MatchRegexp("^[0-9A-F]{24}$"))
 
-			time.Sleep(5 * time.Second)
+			By("waiting for WAL segment " + wal + " in MinIO")
+			check := objectstore.NewWALCheckJob(namespace.Name, minio, src.Name, wal)
+			Expect(cl.Create(ctx, check)).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(cl.Get(ctx, client.ObjectKeyFromObject(check), check)).To(Succeed())
+				g.Expect(check.Status.Succeeded).To(Equal(int32(1)))
+			}).Within(2 * time.Minute).WithPolling(2 * time.Second).Should(Succeed())
 
 			By("performing point-in-time recovery to specific timestamp")
 			pitrCluster := factory.createPITRCluster(namespace.Name, pitrTargetTime)

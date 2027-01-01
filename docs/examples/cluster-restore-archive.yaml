@@ -12,6 +12,7 @@ spec:
 
   plugins:
   - name: pgbackrest.cnpg.opera.com
+    isWALArchiver: true
     parameters:
       pgbackrestObjectName: minio-store-bis
 

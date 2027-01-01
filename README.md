@@ -252,6 +252,7 @@ spec:
   imagePullPolicy: Always
   plugins:
   - name: pgbackrest.cnpg.opera.com
+    isWALArchiver: true
     parameters:
       pgbackrestObjectName: minio-store
   storage:
@@ -259,10 +260,13 @@ spec:
 ```
 
 This configuration enables both WAL archiving and data directory backups.
+Set `isWALArchiver: true` on the plugin that should receive WAL files.
+Only one plugin per cluster can archive WAL files.
 
-> [!IMPORTANT]
-> Archiving will only start working after at least one backup is created. That's due to
-> the stanza creation process which currently is only executed on backups.
+By default, the plugin creates the stanza on the first WAL archive if it
+doesn't already exist. If you set `spec.configuration.createStanza` to
+`OnBackup` in the `Archive`, run a backup to create the stanza before
+archiving can succeed.
 
 #### Overriding the sidecar image per cluster
 
@@ -276,6 +280,7 @@ and applies to both instance pods and the full recovery job.
 ```yaml
   plugins:
   - name: pgbackrest.cnpg.opera.com
+    isWALArchiver: true
     parameters:
       pgbackrestObjectName: minio-store
       sidecarImage: ghcr.io/example/plugin-pgbackrest-sidecar:custom
@@ -362,6 +367,7 @@ spec:
       source: source
   plugins:
   - name: pgbackrest.cnpg.opera.com
+    isWALArchiver: true
     parameters:
       # Backup archive (push, read-write)
       pgbackrestObjectName: minio-store-bis
@@ -434,6 +440,7 @@ spec:
 
   plugins:
   - name: pgbackrest.cnpg.opera.com
+    isWALArchiver: true
     parameters:
       pgbackrestObjectName: minio-store-a
 
