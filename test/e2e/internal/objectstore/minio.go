@@ -186,33 +186,44 @@ func newMinioDeployment(namespace, name string) *appsv1.Deployment {
 func newMinioProvisioningJob(namespace, name string) *batchv1.Job {
 	// Pgbackrest requires buckets to exist but the official image doesn't provide any
 	// provisioning support.
+	return newMinioClientJob(namespace, name, "provisioning", "mc mb --insecure local/backups")
+}
+
+// NewWALCheckJob waits for the named WAL segment in the MinIO archive.
+func NewWALCheckJob(namespace, name, stanza, wal string) *batchv1.Job {
+	job := newMinioClientJob(namespace, name, "wal-check",
+		`until mc find --insecure "local/backups/archive/$STANZA" --name "$WAL-*" | grep -q .; do sleep 2; done`)
+	job.Spec.ActiveDeadlineSeconds = ptr.To(int64(90))
+	container := &job.Spec.Template.Spec.Containers[0]
+	container.Env = append(container.Env,
+		corev1.EnvVar{Name: "STANZA", Value: stanza},
+		corev1.EnvVar{Name: "WAL", Value: wal})
+	return job
+}
+
+func newMinioClientJob(namespace, name, suffix, command string) *batchv1.Job {
 	return &batchv1.Job{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       "Job",
 			APIVersion: "batch/v1",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name + "-provisioning",
+			Name:      name + "-" + suffix,
 			Namespace: namespace,
 		},
 		Spec: batchv1.JobSpec{
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{
-						"app": name,
-					},
-				},
 				Spec: corev1.PodSpec{
 					RestartPolicy: corev1.RestartPolicyOnFailure,
 					Containers: []corev1.Container{
 						{
-							Name:    name + "-provisioner",
+							Name:    "mc",
 							Image:   minioClientImage,
 							Command: []string{"/bin/sh"},
 							Args: []string{
-								"-c",
-								fmt.Sprintf("mc alias set local https://%s:9000 $MINIO_ROOT_USER $MINIO_ROOT_PASSWORD --insecure;\n", name) +
-									"mc mb --insecure local/backups",
+								"-ec",
+								fmt.Sprintf(`mc alias set local https://%s:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" --insecure
+%s`, name, command),
 							},
 							TerminationMessagePolicy: "FallbackToLogsOnError",
 							Env: []corev1.EnvVar{
